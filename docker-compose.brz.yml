@@ -1,0 +1,54 @@
+# LAN deployment on the homelab (192.168.33.242):
+#   http://192.168.33.242:8345
+#   http://review.brz
+#
+# Usage (on the server, in /opt/codereviewAI):
+#   docker compose -f docker-compose.brz.yml up -d --build
+#
+# AI: same as local dev — REVIEW_ENGINE=claude-code.
+# Put Claude Code credentials in ./claude-credentials.json
+# (export from macOS Keychain "Claude Code-credentials", or run `claude setup-token`).
+
+name: codereview
+
+services:
+  codereview-ai:
+    build: .
+    image: codereview-ai:latest
+    container_name: codereview-ai
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      - PORT=8080
+      - HOME=/home/appuser
+      - PATH=/home/appuser/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      - DB_PATH=/home/appuser/data/codereview.db
+      - REVIEW_WORKDIR=/home/appuser/workdir
+      - CLAUDE_CODE_BIN=/home/appuser/.local/bin/claude
+    ports:
+      - "8345:8080"
+    volumes:
+      - ./logs:/home/appuser/logs
+      - ./data:/home/appuser/data
+      - ./workdir:/home/appuser/workdir
+      - ./claude-credentials.json:/home/appuser/.claude/.credentials.json:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - homelab_frontend
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=homelab_frontend
+      - traefik.http.routers.review.entrypoints=web
+      - traefik.http.routers.review.rule=Host(`review.brz`)
+      - traefik.http.services.review.loadbalancer.server.port=8080
+
+networks:
+  homelab_frontend:
+    external: true
