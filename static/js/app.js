@@ -64,6 +64,10 @@ function app() {
     reviews: {},           // "pid/iid" -> latest review + meta (from SQLite)
     history: [],           // stored reviews of the open MR, newest first
     historyPick: null,     // id of an older review being viewed
+    pendingPick: null,     // review id to select once the MR history is loaded (from the history page)
+    allHistory: { items: [], loading: false, error: '', loaded: false, jiraEnabled: false, jiraUrl: '' },
+    historyFilter: { project: '', verdict: '', jira: '', query: '' },
+    jira: {},              // issue key -> current status from Jira
     settings: { groups: [], items: [], loading: false, saving: false, error: '', dbPath: '' },
     form: {},              // edited setting values (key -> value)
     resets: {},            // keys to reset to .env/default
@@ -170,6 +174,7 @@ function app() {
         delete this.running[key];
         delete this.errors[key];
         this.rememberReview(pid, msg.mr_id, msg.review, meta);
+        if (this.allHistory.loaded) this.loadAllHistory();
         if (this.detail?.pid === +pid && this.detail?.iid === +msg.mr_id) { this.historyPick = null; this.loadHistory(pid, msg.mr_id); }
         const v = this.verdict(msg.review.verdict);
         this.toast(this.t('toast.reviewDone', { iid: msg.mr_id }), v ? `${v.icon} ${v.label}` : this.tn('toast.issues', (msg.review.issues || []).length), v?.dot || 'green');
@@ -278,7 +283,84 @@ function app() {
         const data = await this.api(`/api/v1/projects/${pid}/merge-requests/${iid}/reviews`);
         if (this.detail && (this.detail.pid !== +pid || this.detail.iid !== +iid) && this.route.iid !== +iid) return;
         this.history = (data.reviews || []).map(r => this.fromRecord(r));
+        if (this.pendingPick) {
+          const id = this.pendingPick;
+          this.pendingPick = null;
+          if (this.history[0]?.id !== id && this.history.some(h => h.id === id)) this.historyPick = id;
+        }
       } catch { this.history = []; }
+    },
+
+    // ---------- review history page ----------
+    async loadAllHistory() {
+      this.allHistory.loading = true;
+      this.allHistory.error = '';
+      try {
+        const data = await this.api('/api/v1/reviews/history?limit=500');
+        this.allHistory = {
+          items: (data.reviews || []).map(r => ({ ...this.fromRecord(r), jira_keys: r.jira_keys || [], jira_guessed: !!r.jira_guessed })),
+          loading: false, error: '', loaded: true,
+          jiraEnabled: !!data.jira_enabled, jiraUrl: data.jira_url || '',
+        };
+        if (this.allHistory.jiraEnabled) this.loadJiraStatuses(this.allHistory.items.flatMap(r => r.jira_keys));
+      } catch (e) {
+        this.allHistory.loading = false;
+        this.allHistory.error = e.message;
+      }
+    },
+    async loadJiraStatuses(keys, force = false) {
+      const todo = [...new Set(keys)].filter(k => force || !this.jira[k]);
+      for (const k of todo) this.jira[k] = { ...(this.jira[k] || {}), key: k, loading: true };
+      for (let i = 0; i < todo.length; i += 50) {
+        const chunk = todo.slice(i, i + 50);
+        try {
+          const data = await this.api('/api/v1/jira/issues?keys=' + encodeURIComponent(chunk.join(',')));
+          for (const k of chunk) this.jira[k] = data.issues?.[k] || { key: k, error: 'no data' };
+        } catch (e) {
+          for (const k of chunk) this.jira[k] = { key: k, error: e.message };
+        }
+      }
+    },
+    refreshHistory() {
+      this.loadAllHistory().then(() => this.loadJiraStatuses(this.allHistory.items.flatMap(r => r.jira_keys), true));
+    },
+    jiraLink(key) { return this.jira[key]?.url || (this.allHistory.jiraUrl ? `${this.allHistory.jiraUrl}/browse/${key}` : '#'); },
+    /** Jira status pill: label + dot colour from the status category. */
+    jiraState(key) {
+      const j = this.jira[key];
+      if (!j || j.loading) return { label: '…', dot: '', loading: true };
+      if (j.not_found) return { label: this.t('history.jiraNotFound'), dot: '', missing: true };
+      if (j.error) return { label: this.t('history.jiraError'), dot: 'red', title: j.error };
+      const dot = { done: 'green', indeterminate: 'blue', new: '' }[j.status_category] ?? 'yellow';
+      return { label: j.status, dot, title: [j.type, j.summary, j.assignee && this.t('history.assignee', { name: j.assignee })].filter(Boolean).join(' · ') };
+    },
+    /** Keys worth showing for a row: guessed keys that Jira does not know are hidden. */
+    rowJiraKeys(r) { return r.jira_guessed ? r.jira_keys.filter(k => !this.jira[k]?.not_found) : r.jira_keys; },
+    get historyProjects() {
+      const ids = [...new Set(this.allHistory.items.map(r => r.pid))];
+      return ids.map(id => ({ id, name: this.project(id)?.name || `#${id}` })).sort((a, b) => a.name.localeCompare(b.name));
+    },
+    get filteredHistory() {
+      const f = this.historyFilter;
+      const q = f.query.trim().toLowerCase();
+      return this.allHistory.items.filter(r => {
+        if (f.project && r.pid !== +f.project) return false;
+        if (f.verdict && (r.verdict || '') !== f.verdict) return false;
+        const keys = this.rowJiraKeys(r);
+        if (f.jira === 'none' && keys.length) return false;
+        if (f.jira && f.jira !== 'none' && !keys.some(k => this.jira[k]?.status_category === f.jira)) return false;
+        if (q && !(`${r.title} !${r.iid} ${keys.join(' ')} ${this.project(r.pid)?.name || ''}`.toLowerCase().includes(q))) return false;
+        return true;
+      });
+    },
+    openHistoryReview(r) {
+      const latest = this.reviews[`${r.pid}/${r.iid}`];
+      this.pendingPick = latest && latest.id === r.id ? null : r.id;
+      if (this.detail?.pid === r.pid && this.detail?.iid === r.iid) {
+        this.historyPick = this.pendingPick;
+        this.pendingPick = null;
+      }
+      this.openMR(r.pid, r.iid);
     },
     /** Keep a just-finished review in memory (the server has already stored it). */
     rememberReview(pid, iid, review, meta = {}) {
@@ -372,6 +454,9 @@ function app() {
           this.listQuery = '';
           this.ensureList(pid, this.listState);
         }
+      } else if (parts[0] === 'history') {
+        this.route = { view: 'history', pid: null, iid: null, tab: '' };
+        if (!this.allHistory.loaded && !this.allHistory.loading) this.loadAllHistory();
       } else if (parts[0] === 'settings') {
         this.route = { view: 'settings', pid: null, iid: null, tab: parts[1] || '' };
         if (!this.settings.items.length) this.loadSettings();
@@ -391,6 +476,7 @@ function app() {
     refreshCurrent() {
       if (this.route.view === 'project') { this.ensureList(this.route.pid, this.listState, true); this.ensureList(this.route.pid, 'opened', true); }
       else if (this.route.view === 'mr') this.loadDetail(this.route.pid, this.route.iid);
+      else if (this.route.view === 'history') this.refreshHistory();
       else this.loadProjects(true);
     },
 

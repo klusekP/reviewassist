@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -25,7 +26,32 @@ type JiraService struct {
 	maxComments int
 	maxChars    int
 	httpClient  *http.Client
+
+	statusMu    sync.Mutex
+	statusCache map[string]jiraStatusEntry
 }
+
+// JiraIssueStatus is the current state of an issue shown in the review history.
+type JiraIssueStatus struct {
+	Key            string `json:"key"`
+	URL            string `json:"url"`
+	Summary        string `json:"summary"`
+	Type           string `json:"type"`
+	Status         string `json:"status"`
+	StatusCategory string `json:"status_category"` // new | indeterminate | done
+	Assignee       string `json:"assignee,omitempty"`
+	Error          string `json:"error,omitempty"`
+	NotFound       bool   `json:"not_found,omitempty"`
+}
+
+type jiraStatusEntry struct {
+	status  JiraIssueStatus
+	fetched time.Time
+}
+
+const jiraStatusTTL = 2 * time.Minute
+
+var jiraKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]+-\d+$`)
 
 type JiraIssue struct {
 	Key         string
@@ -80,7 +106,124 @@ func NewJiraService() *JiraService {
 		maxComments: envInt("JIRA_MAX_COMMENTS", 20),
 		maxChars:    envInt("JIRA_MAX_CHARS", 20000),
 		httpClient:  &http.Client{Timeout: 30 * time.Second},
+		statusCache: map[string]jiraStatusEntry{},
 	}
+}
+
+// BaseURL is the Jira address (used to build browse links).
+func (j *JiraService) BaseURL() string { return j.baseURL }
+
+func (j *JiraService) get(url string) (*http.Response, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if j.email != "" {
+		req.SetBasicAuth(j.email, j.token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+j.token)
+	}
+	return j.httpClient.Do(req)
+}
+
+// IssueStatuses returns the current status of the given issues (cached for a short time).
+// Invalid keys are skipped; per-issue failures are reported in the Error field.
+func (j *JiraService) IssueStatuses(keys []string) map[string]JiraIssueStatus {
+	out := map[string]JiraIssueStatus{}
+	var missing []string
+	j.statusMu.Lock()
+	for _, k := range keys {
+		k = strings.ToUpper(strings.TrimSpace(k))
+		if !jiraKeyRe.MatchString(k) {
+			continue
+		}
+		if _, dup := out[k]; dup {
+			continue
+		}
+		if e, ok := j.statusCache[k]; ok && time.Since(e.fetched) < jiraStatusTTL {
+			out[k] = e.status
+			continue
+		}
+		out[k] = JiraIssueStatus{Key: k} // placeholder, filled below
+		missing = append(missing, k)
+	}
+	j.statusMu.Unlock()
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+	for _, k := range missing {
+		wg.Add(1)
+		go func(k string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			st := j.fetchStatus(k)
+			mu.Lock()
+			out[k] = st
+			mu.Unlock()
+			if st.Error == "" { // do not cache transient failures
+				j.statusMu.Lock()
+				j.statusCache[k] = jiraStatusEntry{status: st, fetched: time.Now()}
+				j.statusMu.Unlock()
+			}
+		}(k)
+	}
+	wg.Wait()
+	return out
+}
+
+func (j *JiraService) fetchStatus(key string) JiraIssueStatus {
+	st := JiraIssueStatus{Key: key, URL: j.baseURL + "/browse/" + key}
+	resp, err := j.get(fmt.Sprintf("%s/rest/api/2/issue/%s?fields=summary,status,issuetype,assignee", j.baseURL, key))
+	if err != nil {
+		st.Error = err.Error()
+		return st
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		st.NotFound = true
+		return st
+	}
+	if resp.StatusCode != http.StatusOK {
+		st.Error = fmt.Sprintf("HTTP %d", resp.StatusCode)
+		return st
+	}
+	var raw struct {
+		Key    string `json:"key"`
+		Fields struct {
+			Summary string `json:"summary"`
+			Status  struct {
+				Name           string `json:"name"`
+				StatusCategory struct {
+					Key string `json:"key"`
+				} `json:"statusCategory"`
+			} `json:"status"`
+			IssueType struct {
+				Name string `json:"name"`
+			} `json:"issuetype"`
+			Assignee *struct {
+				DisplayName string `json:"displayName"`
+			} `json:"assignee"`
+		} `json:"fields"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		st.Error = "decode error: " + err.Error()
+		return st
+	}
+	if raw.Key != "" {
+		st.Key = raw.Key
+		st.URL = j.baseURL + "/browse/" + raw.Key
+	}
+	st.Summary = raw.Fields.Summary
+	st.Type = raw.Fields.IssueType.Name
+	st.Status = raw.Fields.Status.Name
+	st.StatusCategory = raw.Fields.Status.StatusCategory.Key
+	if raw.Fields.Assignee != nil {
+		st.Assignee = raw.Fields.Assignee.DisplayName
+	}
+	return st
 }
 
 // FindIssueKeys extracts unique issue keys from the given texts (MR title, branch, description).
@@ -104,18 +247,7 @@ func (j *JiraService) FindIssueKeys(texts ...string) []string {
 
 func (j *JiraService) GetIssue(key string) (*JiraIssue, error) {
 	url := fmt.Sprintf("%s/rest/api/2/issue/%s?fields=summary,description,status,issuetype,priority,parent,comment,subtasks,issuelinks,attachment", j.baseURL, key)
-	req, err := http.NewRequest(http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	if j.email != "" {
-		req.SetBasicAuth(j.email, j.token)
-	} else {
-		req.Header.Set("Authorization", "Bearer "+j.token)
-	}
-
-	resp, err := j.httpClient.Do(req)
+	resp, err := j.get(url)
 	if err != nil {
 		return nil, fmt.Errorf("jira request failed: %v", err)
 	}

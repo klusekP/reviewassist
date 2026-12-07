@@ -61,6 +61,8 @@ POST /api/v1/merge-requests/{iid}/review
 
 ```http
 GET    /api/v1/reviews[?project_id=&limit=500]                  # latest review of each MR
+GET    /api/v1/reviews/history[?project_id=&limit=300]          # all reviews, newest first, with jira_keys
+GET    /api/v1/jira/issues?keys=ABC-1,ABC-2                     # current Jira status (cached 2 min)
 GET    /api/v1/projects/{pid}/merge-requests/{iid}/reviews      # history, newest first
 DELETE /api/v1/projects/{pid}/merge-requests/{iid}/reviews      # {"deleted": n}
 POST   /api/v1/reviews/import                                   # move results kept in the browser by old versions

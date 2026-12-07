@@ -142,7 +142,7 @@ func (rt *Runtime) TestSettings(c *gin.Context) {
 // ---------- reviews API ----------
 
 // saveReview stores a finished review in SQLite.
-func (r *ReviewService) saveReview(mr *MergeRequest, review *ai.CodeReview) {
+func (r *ReviewService) saveReview(mr *MergeRequest, review *ai.CodeReview, issues []*JiraIssue) {
 	data, err := json.Marshal(review)
 	if err != nil {
 		logrus.Errorf("[Store] Cannot encode review: %v", err)
@@ -151,6 +151,9 @@ func (r *ReviewService) saveReview(mr *MergeRequest, review *ai.CodeReview) {
 	rec := &ReviewRecord{
 		ProjectID: r.pid(), IID: mr.IID, SHA: mr.SHA, Title: mr.Title,
 		Verdict: review.Verdict, Score: review.Score, Engine: r.config.Engine, Review: data,
+	}
+	for _, is := range issues {
+		rec.JiraKeys = append(rec.JiraKeys, is.Key)
 	}
 	if err := r.store.SaveReview(rec); err != nil {
 		logrus.Errorf("[Store] Cannot save review of MR %d: %v", mr.IID, err)
@@ -167,6 +170,58 @@ func (r *ReviewService) ListReviews(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"reviews": recs})
+}
+
+// AllReviews returns every stored review, newest first (?project_id=, ?limit=).
+// Reviews saved before Jira keys were stored get keys guessed from the MR title (jira_guessed).
+func (r *ReviewService) AllReviews(c *gin.Context) {
+	pid, _ := strconv.Atoi(c.Query("project_id"))
+	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "300"))
+	if limit <= 0 || limit > 2000 {
+		limit = 300
+	}
+	recs, err := r.store.AllReviews(pid, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	type item struct {
+		ReviewRecord
+		JiraGuessed bool `json:"jira_guessed,omitempty"`
+	}
+	out := make([]item, 0, len(recs))
+	for _, rec := range recs {
+		it := item{ReviewRecord: rec}
+		if len(rec.JiraKeys) == 0 && r.jira != nil {
+			if keys := r.jira.FindIssueKeys(rec.Title); len(keys) > 0 {
+				it.JiraKeys, it.JiraGuessed = keys, true
+			}
+		}
+		out = append(out, it)
+	}
+	jiraURL := ""
+	if r.jira != nil {
+		jiraURL = r.jira.BaseURL()
+	}
+	c.JSON(http.StatusOK, gin.H{"reviews": out, "jira_enabled": r.jira != nil, "jira_url": jiraURL})
+}
+
+// JiraIssues returns the current status of Jira issues (?keys=ABC-1,ABC-2).
+func (r *ReviewService) JiraIssues(c *gin.Context) {
+	if r.jira == nil {
+		c.JSON(http.StatusOK, gin.H{"enabled": false, "issues": gin.H{}})
+		return
+	}
+	var keys []string
+	for _, k := range strings.Split(c.Query("keys"), ",") {
+		if k = strings.TrimSpace(k); k != "" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) > 100 {
+		keys = keys[:100]
+	}
+	c.JSON(http.StatusOK, gin.H{"enabled": true, "issues": r.jira.IssueStatuses(keys)})
 }
 
 func (r *ReviewService) ReviewHistory(c *gin.Context) {

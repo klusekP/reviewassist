@@ -50,6 +50,7 @@
 
     <div class="side-actions">
       <button class="btn-primary-wide" @click="go('#/')"><svg class="icon"><use href="#i-dashboard"/></svg><span x-text="t('nav.overview')"></span></button>
+      <button class="btn-square" :class="{ active: route.view === 'history' }" :title="t('nav.history')" @click="go('#/history')"><svg class="icon"><use href="#i-history"/></svg></button>
       <button class="btn-square" :title="t('nav.refreshProjects')" @click="loadProjects(true)"><svg class="icon"><use href="#i-refresh"/></svg></button>
       <button class="btn-square" :class="{ active: route.view === 'settings' }" :title="t('common.settings')" @click="go('#/settings')"><svg class="icon"><use href="#i-gear"/></svg></button>
     </div>
@@ -219,6 +220,106 @@
               </div>
             </div>
           </template>
+        </div>
+      </div>
+    </template>
+
+    <!-- ---------- REVIEW HISTORY ---------- -->
+    <template x-if="route.view === 'history'">
+      <div style="display: contents">
+        <div class="page-head">
+          <div class="page-title" x-text="t('nav.history')"></div>
+          <div class="head-actions">
+            <label class="search-box head-search">
+              <svg class="icon icon-sm"><use href="#i-search"/></svg>
+              <input x-model="historyFilter.query" :placeholder="t('history.search')" />
+            </label>
+            <button class="btn-ghost" @click="refreshHistory()" :disabled="allHistory.loading"><svg class="icon"><use href="#i-refresh"/></svg><span class="hide-md" x-text="t('common.refresh')"></span></button>
+          </div>
+        </div>
+        <div class="content">
+          <div class="history-filters">
+            <select class="input" x-model="historyFilter.project">
+              <option value="" x-text="t('history.allProjects')"></option>
+              <template x-for="p in historyProjects" :key="p.id"><option :value="p.id" x-text="p.name"></option></template>
+            </select>
+            <select class="input" x-model="historyFilter.verdict">
+              <option value="" x-text="t('history.allVerdicts')"></option>
+              <option value="approve" x-text="t('verdict.approve.label')"></option>
+              <option value="approve_with_comments" x-text="t('verdict.approve_with_comments.label')"></option>
+              <option value="request_changes" x-text="t('verdict.request_changes.label')"></option>
+            </select>
+            <select class="input" x-model="historyFilter.jira" x-show="allHistory.jiraEnabled">
+              <option value="" x-text="t('history.allJira')"></option>
+              <option value="new" x-text="t('history.jiraNew')"></option>
+              <option value="indeterminate" x-text="t('history.jiraInProgress')"></option>
+              <option value="done" x-text="t('history.jiraDone')"></option>
+              <option value="none" x-text="t('history.jiraNone')"></option>
+            </select>
+            <span class="faint ml-auto" x-show="allHistory.loaded" x-text="tn('history.count', filteredHistory.length)"></span>
+          </div>
+
+          <div class="table-card">
+            <table class="grid fixed">
+              <colgroup><col style="width: 150px" /><col /><col style="width: 140px" /><col style="width: 72px" /><col class="hide-md" style="width: 100px" /><col x-show="allHistory.jiraEnabled" style="width: 230px" /><col class="hide-md" style="width: 125px" /></colgroup>
+              <thead>
+                <tr>
+                  <th x-text="t('dash.when')"></th>
+                  <th>Merge request</th>
+                  <th x-text="t('dash.verdict')"></th>
+                  <th class="num" x-text="t('common.score')"></th>
+                  <th class="num hide-md" x-text="t('list.issues')"></th>
+                  <th x-show="allHistory.jiraEnabled" x-text="t('history.jiraTask')"></th>
+                  <th class="hide-md" x-text="t('history.engine')"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <template x-for="n in (allHistory.loading && !allHistory.items.length ? 5 : 0)" :key="'sk' + n">
+                  <tr><td colspan="7"><div class="skeleton" :style="'width:' + (40 + n * 9) + '%'"></div></td></tr>
+                </template>
+                <template x-for="r in filteredHistory" :key="r.id">
+                  <tr @click="openHistoryReview(r)">
+                    <td class="nowrap"><div x-text="relTime(r.timestamp)"></div><div class="faint mono" style="font-size: 11.5px" x-text="fullDate(r.timestamp)"></div></td>
+                    <td>
+                      <div class="mr-title" :title="r.title"><span class="t" x-text="r.title || ('!' + r.iid)"></span><span class="faint mono" x-text="'!' + r.iid"></span></div>
+                      <div class="faint ellipsis" style="margin-top: 2px">
+                        <span x-text="project(r.pid)?.name || ('#' + r.pid)"></span>
+                        <template x-if="r.followup"><span x-text="' · ' + t('history.reReview')"></span></template>
+                      </div>
+                    </td>
+                    <td><span class="status-pill"><span class="dot" :class="verdict(r.verdict)?.dot || 'blue'"></span><span x-text="verdict(r.verdict)?.short || t('status.reviewed')"></span></span></td>
+                    <td class="num" x-text="r.score ? r.score + '/10' : '—'"></td>
+                    <td class="num hide-md">
+                      <span class="issue-dots">
+                        <span x-show="severityCounts(r).critical + severityCounts(r).high" class="del"><span class="dot red"></span><span x-text="severityCounts(r).critical + severityCounts(r).high"></span></span>
+                        <span x-show="severityCounts(r).medium" style="color: var(--yellow)"><span class="dot yellow"></span><span x-text="severityCounts(r).medium"></span></span>
+                        <span x-show="severityCounts(r).low" class="muted"><span class="dot blue"></span><span x-text="severityCounts(r).low"></span></span>
+                        <span x-show="!(r.issues || []).length" class="add">0</span>
+                      </span>
+                    </td>
+                    <td x-show="allHistory.jiraEnabled">
+                      <div class="jira-cell">
+                        <template x-for="k in rowJiraKeys(r)" :key="k">
+                          <div class="jira-item" :title="jiraState(k).title || ''">
+                            <a class="jira-key" :href="jiraLink(k)" target="_blank" rel="noopener" @click.stop><span x-text="k"></span><svg class="icon icon-sm"><use href="#i-external"/></svg></a>
+                            <span class="status-pill sm" x-show="!jiraState(k).missing || !r.jira_guessed"><span class="dot" :class="jiraState(k).dot"></span><span x-text="jiraState(k).label"></span></span>
+                          </div>
+                        </template>
+                        <template x-if="!rowJiraKeys(r).length"><span class="faint">—</span></template>
+                      </div>
+                    </td>
+                    <td class="hide-md faint mono nowrap" x-text="r.engine || '—'"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <template x-if="allHistory.error">
+              <div class="empty"><h3 x-text="t('history.loadFailed')"></h3><span x-text="allHistory.error"></span></div>
+            </template>
+            <template x-if="allHistory.loaded && !filteredHistory.length">
+              <div class="empty"><h3 x-text="t(allHistory.items.length ? 'list.noResults' : 'history.empty')"></h3></div>
+            </template>
+          </div>
         </div>
       </div>
     </template>

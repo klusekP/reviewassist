@@ -443,7 +443,7 @@ func (r *ReviewService) runReview(mr *MergeRequest, diffs []Diff, allDiffs []Dif
 		}
 	}
 
-	r.saveReview(mr, aggregated)
+	r.saveReview(mr, aggregated, issues)
 	r.wsHub.BroadcastReview(r.pid(), iid, aggregated)
 	logrus.Infof("[Review] MR %d review completed (%d files)", iid, total)
 }
