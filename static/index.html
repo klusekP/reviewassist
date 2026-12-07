@@ -258,8 +258,9 @@
                     <td><span class="status-pill"><span class="dot" :class="status(route.pid, m).dot"></span><span x-text="status(route.pid, m).label"></span></span></td>
                     <td>
                       <div class="mr-title"><span class="t" x-text="m.title"></span><span class="faint mono" x-text="'!' + m.iid"></span></div>
-                      <div class="mr-sub" x-show="m.draft || m.has_conflicts || m.labels.length">
+                      <div class="mr-sub" x-show="m.draft || m.has_conflicts || m.my_review_state === 'requested_changes' || m.labels.length">
                         <span class="chip draft" x-show="m.draft">draft</span>
+                        <span class="chip warn" x-show="m.my_review_state === 'requested_changes'" :title="t('mr.awaitingChangesTitle')" x-text="t('mr.awaitingChanges')"></span>
                         <span class="chip danger" x-show="m.has_conflicts" x-text="t('common.conflicts')"></span>
                         <template x-for="l in m.labels.slice(0, 4)" :key="l"><span class="chip label" x-text="l"></span></template>
                       </div>
@@ -322,6 +323,7 @@
                     <span class="sep">·</span>
                     <span class="faint" x-text="t('mr.updated', { when: relTime(detail.mr.updated_at) })"></span>
                     <span class="chip draft" x-show="detail.mr.draft">draft</span>
+                    <span class="chip warn" x-show="detail.mr.my_review_state === 'requested_changes'" :title="t('mr.awaitingChangesTitle')" x-text="t('mr.awaitingChanges')"></span>
                     <span class="chip danger" x-show="detail.mr.has_conflicts" x-text="t('common.conflicts')"></span>
                     <span class="chip warn" x-show="status(detail.pid, detail.mr).outdated" :title="t('mr.newCommitsTitle')" x-text="t('mr.newCommits')"></span>
                   </div>

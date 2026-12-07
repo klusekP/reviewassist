@@ -20,6 +20,12 @@ type GitLabService struct {
 	baseURL   string
 
 	projects *projectCache // shared between ForProject copies
+	me       *meCache      // token owner, shared between ForProject copies
+}
+
+type meCache struct {
+	mu sync.Mutex
+	id int
 }
 
 type projectCache struct {
@@ -51,6 +57,11 @@ type MergeRequest struct {
 	UserNotesCount      int      `json:"user_notes_count"`
 	SHA                 string   `json:"sha"`
 	PipelineStatus      string   `json:"pipeline_status,omitempty"` // only on single MR fetch
+	// MyReviewState is the token owner's reviewer state (unreviewed | reviewed | requested_changes |
+	// approved | unapproved); empty when they are not a reviewer of the MR.
+	MyReviewState string `json:"my_review_state,omitempty"`
+
+	reviewerIDs []int
 }
 
 type Diff struct {
@@ -107,6 +118,7 @@ func NewGitLabService() (*GitLabService, error) {
 		projectID: projectID,
 		baseURL:   strings.TrimRight(gitlabURL, "/"),
 		projects:  &projectCache{},
+		me:        &meCache{},
 	}, nil
 }
 
@@ -165,7 +177,72 @@ func toMergeRequest(mr *gitlab.MergeRequest) MergeRequest {
 	if mr.HeadPipeline != nil {
 		out.PipelineStatus = mr.HeadPipeline.Status
 	}
+	for _, r := range mr.Reviewers {
+		if r != nil {
+			out.reviewerIDs = append(out.reviewerIDs, r.ID)
+		}
+	}
 	return out
+}
+
+// myUserID returns the token owner's GitLab user ID (cached after the first successful call).
+func (g *GitLabService) myUserID() (int, error) {
+	g.me.mu.Lock()
+	defer g.me.mu.Unlock()
+	if g.me.id != 0 {
+		return g.me.id, nil
+	}
+	u, _, err := g.client.Users.CurrentUser()
+	if err != nil {
+		return 0, err
+	}
+	g.me.id = u.ID
+	return u.ID, nil
+}
+
+// fillMyReviewState sets MyReviewState on open MRs where the token owner is a reviewer.
+// The MR list only says who the reviewers are, so their state needs one extra call per such MR.
+// Failures are logged and leave the field empty: the badge is informational only.
+func (g *GitLabService) fillMyReviewState(mrs []MergeRequest) {
+	me, err := g.myUserID()
+	if err != nil {
+		logrus.Warnf("[GitLab] current user: %v", err)
+		return
+	}
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i := range mrs {
+		mr := &mrs[i]
+		if mr.State != "opened" || !containsInt(mr.reviewerIDs, me) {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			reviewers, _, err := g.client.MergeRequests.GetMergeRequestReviewers(g.projectID, mr.IID)
+			if err != nil {
+				logrus.Warnf("[GitLab] reviewers of !%d: %v", mr.IID, err)
+				return
+			}
+			for _, r := range reviewers {
+				if r != nil && r.User != nil && r.User.ID == me {
+					mr.MyReviewState = r.State
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func containsInt(xs []int, v int) bool {
+	for _, x := range xs {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }
 
 // GetMergeRequests lists MRs of the project. state: opened | merged | closed | all.
@@ -192,6 +269,7 @@ func (g *GitLabService) GetMergeRequests(state string) ([]MergeRequest, error) {
 		}
 		opts.Page = resp.NextPage
 	}
+	g.fillMyReviewState(result)
 	return result, nil
 }
 
@@ -200,8 +278,9 @@ func (g *GitLabService) GetMergeRequest(iid int) (*MergeRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error fetching merge request: %v", err)
 	}
-	out := toMergeRequest(mr)
-	return &out, nil
+	out := []MergeRequest{toMergeRequest(mr)}
+	g.fillMyReviewState(out)
+	return &out[0], nil
 }
 
 func (g *GitLabService) GetMergeRequestDiffs(iid int) ([]Diff, error) {

@@ -188,6 +188,8 @@ const MESSAGES = {
     'mr.aiComments': 'Komentarze AI',
     'mr.aiCommentsComment': 'publikowane od razu jako komentarze',
     'mr.aiCommentsDraft': 'zapisywane jako szkic review (Submit review w GitLab)',
+    'mr.awaitingChanges': 'czekam na zmiany',
+    'mr.awaitingChangesTitle': 'Twoje review w GitLab: „Request changes” — czekasz na poprawki autora',
     'mr.aiCommentsOff': 'wyłączone',
 
     // settings
@@ -383,6 +385,8 @@ const MESSAGES = {
     'mr.aiComments': 'AI comments',
     'mr.aiCommentsComment': 'published immediately as comments',
     'mr.aiCommentsDraft': 'saved as a draft review (Submit review in GitLab)',
+    'mr.awaitingChanges': 'awaiting changes',
+    'mr.awaitingChangesTitle': 'Your GitLab review: "Request changes" — waiting for the author to update the MR',
     'mr.aiCommentsOff': 'disabled',
 
     'settings.storedIn': 'Stored in SQLite:',
