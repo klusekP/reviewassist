@@ -50,6 +50,9 @@ function parseDiff(text) {
 }
 
 function app() {
+  // Jira keys waiting to be fetched (batched; kept outside Alpine's reactive state)
+  const jiraPending = new Set();
+  let jiraTimer = null;
   return {
     // ---------- state ----------
     config: {},
@@ -212,6 +215,7 @@ function app() {
       try {
         const data = await this.api(`/api/v1/projects/${pid}/merge-requests?state=${state}`);
         this.lists[key] = { items: data.merge_requests || [], loading: false, error: '', loaded: true };
+        if (force && this.config.jira_enabled) this.loadJiraStatuses(this.lists[key].items.flatMap(m => this.mrJiraKeys(pid, m, true)), true);
         // server is the source of truth for running reviews
         for (const k of Object.keys(this.running)) if (k.startsWith(`${pid}/`) && !(data.running || {})[k.split('/')[1]]) delete this.running[k];
         for (const [iid, p] of Object.entries(data.running || {})) this.running[`${pid}/${iid}`] = { ...this.running[`${pid}/${iid}`], ...p };
@@ -237,6 +241,7 @@ function app() {
           add: files.reduce((s, f) => s + f.add, 0),
           del: files.reduce((s, f) => s + f.del, 0),
         };
+        if (this.config.jira_enabled) this.loadJiraStatuses(this.mrJiraKeys(pid, data.merge_request, true), true);
         const key = `${pid}/${iid}`;
         if (data.running) this.running[key] = { ...this.running[key], ...data.running, title: data.merge_request.title };
         else if (this.running[key] && !this.running[key].local) delete this.running[key];
@@ -266,7 +271,7 @@ function app() {
 
     // ---------- reviews (SQLite on the server) ----------
     fromRecord(rec) {
-      return { ...(rec.review || {}), id: rec.id, timestamp: rec.created_at, sha: rec.sha, title: rec.title, engine: rec.engine, pid: rec.project_id, iid: rec.iid };
+      return { ...(rec.review || {}), id: rec.id, timestamp: rec.created_at, sha: rec.sha, title: rec.title, engine: rec.engine, pid: rec.project_id, iid: rec.iid, jira_keys: rec.jira_keys || [] };
     },
     async loadReviews() {
       try {
@@ -324,7 +329,32 @@ function app() {
     refreshHistory() {
       this.loadAllHistory().then(() => this.loadJiraStatuses(this.allHistory.items.flatMap(r => r.jira_keys), true));
     },
-    jiraLink(key) { return this.jira[key]?.url || (this.allHistory.jiraUrl ? `${this.allHistory.jiraUrl}/browse/${key}` : '#'); },
+    jiraLink(key) {
+      const base = this.allHistory.jiraUrl || this.config.jira_url;
+      return this.jira[key]?.url || (base ? `${base}/browse/${key}` : '#');
+    },
+    /**
+     * Jira keys of an MR: found in its title/branch/description plus those stored with its latest review.
+     * Statuses are fetched lazily; keys Jira does not know are hidden unless `all` is set.
+     */
+    mrJiraKeys(pid, m, all = false) {
+      if (!m || !this.config.jira_enabled) return [];
+      const keys = [...new Set([...(m.jira_keys || []), ...(this.review(pid, m.iid)?.jira_keys || [])])];
+      if (all) return keys;
+      this.requestJira(keys);
+      return keys.filter(k => !this.jira[k]?.not_found);
+    },
+    /** Queue status fetches for keys not seen yet; one batched request per render pass. */
+    requestJira(keys) {
+      for (const k of keys) if (!this.jira[k]) jiraPending.add(k);
+      if (!jiraPending.size || jiraTimer) return;
+      jiraTimer = setTimeout(() => {
+        const todo = [...jiraPending];
+        jiraPending.clear();
+        jiraTimer = null;
+        this.loadJiraStatuses(todo);
+      }, 50);
+    },
     /** Jira status pill: label + dot colour from the status category. */
     jiraState(key) {
       const j = this.jira[key];

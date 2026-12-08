@@ -60,6 +60,8 @@ type MergeRequest struct {
 	// MyReviewState is the token owner's reviewer state (unreviewed | reviewed | requested_changes |
 	// approved | unapproved); empty when they are not a reviewer of the MR.
 	MyReviewState string `json:"my_review_state,omitempty"`
+	// JiraKeys are Jira issues found in the title, source branch and description (set by the API layer).
+	JiraKeys []string `json:"jira_keys,omitempty"`
 
 	reviewerIDs []int
 }

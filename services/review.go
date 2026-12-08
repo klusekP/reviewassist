@@ -179,12 +179,23 @@ func (r *ReviewService) GetMergeRequests(c *gin.Context) {
 		return
 	}
 
+	for i := range mrs {
+		r.attachJiraKeys(&mrs[i])
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"project_id":     r.pid(),
 		"merge_requests": mrs,
 		"count":          len(mrs),
 		"running":        r.runningFor(r.pid()),
 	})
+}
+
+// attachJiraKeys fills mr.JiraKeys from the title, source branch and description.
+func (r *ReviewService) attachJiraKeys(mr *MergeRequest) {
+	if r.jira != nil && mr != nil {
+		mr.JiraKeys = r.jira.FindIssueKeys(mr.Title, mr.SourceBranch, mr.Description)
+	}
 }
 
 func (r *ReviewService) GetMergeRequest(c *gin.Context) {
@@ -199,6 +210,8 @@ func (r *ReviewService) GetMergeRequest(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": i18n.T(uiLang(c), "api.fetchMR", err.Error())})
 		return
 	}
+
+	r.attachJiraKeys(mr)
 
 	diffs, err := r.gitlabService.GetMergeRequestDiffs(iid)
 	if err != nil {
@@ -268,6 +281,10 @@ func (r *ReviewService) GetConfig(c *gin.Context) {
 	if r.config.Engine == "llm" {
 		model = envString("AI_MODEL", "openai")
 	}
+	jiraURL := ""
+	if r.jira != nil {
+		jiraURL = r.jira.BaseURL()
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"default_project_id": r.pid(),
 		"gitlab_url":         r.gitlabService.baseURL,
@@ -279,6 +296,7 @@ func (r *ReviewService) GetConfig(c *gin.Context) {
 		"post_to_gitlab":     r.config.PostToGitLab,
 		"gitlab_mode":        r.config.GitLabMode,
 		"jira_enabled":       r.jira != nil,
+		"jira_url":           jiraURL,
 		"db_path":            r.store.Path(),
 	})
 }

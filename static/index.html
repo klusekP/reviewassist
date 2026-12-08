@@ -359,7 +359,11 @@
                     <td><span class="status-pill"><span class="dot" :class="status(route.pid, m).dot"></span><span x-text="status(route.pid, m).label"></span></span></td>
                     <td>
                       <div class="mr-title"><span class="t" x-text="m.title"></span><span class="faint mono" x-text="'!' + m.iid"></span></div>
-                      <div class="mr-sub" x-show="m.draft || m.has_conflicts || m.my_review_state === 'requested_changes' || m.labels.length">
+                      <div class="mr-sub" x-show="m.draft || m.has_conflicts || m.my_review_state === 'requested_changes' || m.labels.length || mrJiraKeys(route.pid, m).length">
+                        <template x-for="k in mrJiraKeys(route.pid, m).slice(0, 3)" :key="k">
+                          <a class="chip jira" :href="jiraLink(k)" target="_blank" rel="noopener" @click.stop :title="jiraState(k).title || ''"><span class="dot" :class="jiraState(k).dot"></span><span class="mono" x-text="k"></span><span class="jira-status" x-text="jiraState(k).label"></span><svg class="icon icon-sm"><use href="#i-external"/></svg></a>
+                        </template>
+                        <span class="chip" x-show="mrJiraKeys(route.pid, m).length > 3" :title="mrJiraKeys(route.pid, m).slice(3).join(', ')" x-text="'+' + (mrJiraKeys(route.pid, m).length - 3) + ' Jira'"></span>
                         <span class="chip draft" x-show="m.draft">draft</span>
                         <span class="chip warn" x-show="m.my_review_state === 'requested_changes'" :title="t('mr.awaitingChangesTitle')" x-text="t('mr.awaitingChanges')"></span>
                         <span class="chip danger" x-show="m.has_conflicts" x-text="t('common.conflicts')"></span>
@@ -427,6 +431,9 @@
                     <span class="chip warn" x-show="detail.mr.my_review_state === 'requested_changes'" :title="t('mr.awaitingChangesTitle')" x-text="t('mr.awaitingChanges')"></span>
                     <span class="chip danger" x-show="detail.mr.has_conflicts" x-text="t('common.conflicts')"></span>
                     <span class="chip warn" x-show="status(detail.pid, detail.mr).outdated" :title="t('mr.newCommitsTitle')" x-text="t('mr.newCommits')"></span>
+                    <template x-for="k in mrJiraKeys(detail.pid, detail.mr)" :key="k">
+                      <a class="chip jira" :href="jiraLink(k)" target="_blank" rel="noopener" @click.stop :title="jiraState(k).title || ''"><span class="dot" :class="jiraState(k).dot"></span><span class="mono" x-text="k"></span><span class="jira-status" x-text="jiraState(k).label"></span><svg class="icon icon-sm"><use href="#i-external"/></svg></a>
+                    </template>
                   </div>
                 </div>
                 <span class="status-pill"><span class="dot" :class="status(detail.pid, detail.mr).dot"></span><span x-text="status(detail.pid, detail.mr).label"></span></span>
