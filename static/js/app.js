@@ -50,6 +50,9 @@ function parseDiff(text) {
 }
 
 function app() {
+  // Jira keys waiting to be fetched (batched; kept outside Alpine's reactive state)
+  const jiraPending = new Set();
+  let jiraTimer = null;
   return {
     // ---------- state ----------
     config: {},
@@ -64,6 +67,10 @@ function app() {
     reviews: {},           // "pid/iid" -> latest review + meta (from SQLite)
     history: [],           // stored reviews of the open MR, newest first
     historyPick: null,     // id of an older review being viewed
+    pendingPick: null,     // review id to select once the MR history is loaded (from the history page)
+    allHistory: { items: [], loading: false, error: '', loaded: false, jiraEnabled: false, jiraUrl: '' },
+    historyFilter: { project: '', verdict: '', jira: '', query: '' },
+    jira: {},              // issue key -> current status from Jira
     settings: { groups: [], items: [], loading: false, saving: false, error: '', dbPath: '' },
     form: {},              // edited setting values (key -> value)
     resets: {},            // keys to reset to .env/default
@@ -170,6 +177,7 @@ function app() {
         delete this.running[key];
         delete this.errors[key];
         this.rememberReview(pid, msg.mr_id, msg.review, meta);
+        if (this.allHistory.loaded) this.loadAllHistory();
         if (this.detail?.pid === +pid && this.detail?.iid === +msg.mr_id) { this.historyPick = null; this.loadHistory(pid, msg.mr_id); }
         const v = this.verdict(msg.review.verdict);
         this.toast(this.t('toast.reviewDone', { iid: msg.mr_id }), v ? `${v.icon} ${v.label}` : this.tn('toast.issues', (msg.review.issues || []).length), v?.dot || 'green');
@@ -207,6 +215,7 @@ function app() {
       try {
         const data = await this.api(`/api/v1/projects/${pid}/merge-requests?state=${state}`);
         this.lists[key] = { items: data.merge_requests || [], loading: false, error: '', loaded: true };
+        if (force && this.config.jira_enabled) this.loadJiraStatuses(this.lists[key].items.flatMap(m => this.mrJiraKeys(pid, m, true)), true);
         // server is the source of truth for running reviews
         for (const k of Object.keys(this.running)) if (k.startsWith(`${pid}/`) && !(data.running || {})[k.split('/')[1]]) delete this.running[k];
         for (const [iid, p] of Object.entries(data.running || {})) this.running[`${pid}/${iid}`] = { ...this.running[`${pid}/${iid}`], ...p };
@@ -232,6 +241,7 @@ function app() {
           add: files.reduce((s, f) => s + f.add, 0),
           del: files.reduce((s, f) => s + f.del, 0),
         };
+        if (this.config.jira_enabled) this.loadJiraStatuses(this.mrJiraKeys(pid, data.merge_request, true), true);
         const key = `${pid}/${iid}`;
         if (data.running) this.running[key] = { ...this.running[key], ...data.running, title: data.merge_request.title };
         else if (this.running[key] && !this.running[key].local) delete this.running[key];
@@ -261,7 +271,7 @@ function app() {
 
     // ---------- reviews (SQLite on the server) ----------
     fromRecord(rec) {
-      return { ...(rec.review || {}), id: rec.id, timestamp: rec.created_at, sha: rec.sha, title: rec.title, engine: rec.engine, pid: rec.project_id, iid: rec.iid };
+      return { ...(rec.review || {}), id: rec.id, timestamp: rec.created_at, sha: rec.sha, title: rec.title, engine: rec.engine, pid: rec.project_id, iid: rec.iid, jira_keys: rec.jira_keys || [] };
     },
     async loadReviews() {
       try {
@@ -278,7 +288,109 @@ function app() {
         const data = await this.api(`/api/v1/projects/${pid}/merge-requests/${iid}/reviews`);
         if (this.detail && (this.detail.pid !== +pid || this.detail.iid !== +iid) && this.route.iid !== +iid) return;
         this.history = (data.reviews || []).map(r => this.fromRecord(r));
+        if (this.pendingPick) {
+          const id = this.pendingPick;
+          this.pendingPick = null;
+          if (this.history[0]?.id !== id && this.history.some(h => h.id === id)) this.historyPick = id;
+        }
       } catch { this.history = []; }
+    },
+
+    // ---------- review history page ----------
+    async loadAllHistory() {
+      this.allHistory.loading = true;
+      this.allHistory.error = '';
+      try {
+        const data = await this.api('/api/v1/reviews/history?limit=500');
+        this.allHistory = {
+          items: (data.reviews || []).map(r => ({ ...this.fromRecord(r), jira_keys: r.jira_keys || [], jira_guessed: !!r.jira_guessed })),
+          loading: false, error: '', loaded: true,
+          jiraEnabled: !!data.jira_enabled, jiraUrl: data.jira_url || '',
+        };
+        if (this.allHistory.jiraEnabled) this.loadJiraStatuses(this.allHistory.items.flatMap(r => r.jira_keys));
+      } catch (e) {
+        this.allHistory.loading = false;
+        this.allHistory.error = e.message;
+      }
+    },
+    async loadJiraStatuses(keys, force = false) {
+      const todo = [...new Set(keys)].filter(k => force || !this.jira[k]);
+      for (const k of todo) this.jira[k] = { ...(this.jira[k] || {}), key: k, loading: true };
+      for (let i = 0; i < todo.length; i += 50) {
+        const chunk = todo.slice(i, i + 50);
+        try {
+          const data = await this.api('/api/v1/jira/issues?keys=' + encodeURIComponent(chunk.join(',')));
+          for (const k of chunk) this.jira[k] = data.issues?.[k] || { key: k, error: 'no data' };
+        } catch (e) {
+          for (const k of chunk) this.jira[k] = { key: k, error: e.message };
+        }
+      }
+    },
+    refreshHistory() {
+      this.loadAllHistory().then(() => this.loadJiraStatuses(this.allHistory.items.flatMap(r => r.jira_keys), true));
+    },
+    jiraLink(key) {
+      const base = this.allHistory.jiraUrl || this.config.jira_url;
+      return this.jira[key]?.url || (base ? `${base}/browse/${key}` : '#');
+    },
+    /**
+     * Jira keys of an MR: found in its title/branch/description plus those stored with its latest review.
+     * Statuses are fetched lazily; keys Jira does not know are hidden unless `all` is set.
+     */
+    mrJiraKeys(pid, m, all = false) {
+      if (!m || !this.config.jira_enabled) return [];
+      const keys = [...new Set([...(m.jira_keys || []), ...(this.review(pid, m.iid)?.jira_keys || [])])];
+      if (all) return keys;
+      this.requestJira(keys);
+      return keys.filter(k => !this.jira[k]?.not_found);
+    },
+    /** Queue status fetches for keys not seen yet; one batched request per render pass. */
+    requestJira(keys) {
+      for (const k of keys) if (!this.jira[k]) jiraPending.add(k);
+      if (!jiraPending.size || jiraTimer) return;
+      jiraTimer = setTimeout(() => {
+        const todo = [...jiraPending];
+        jiraPending.clear();
+        jiraTimer = null;
+        this.loadJiraStatuses(todo);
+      }, 50);
+    },
+    /** Jira status pill: label + dot colour from the status category. */
+    jiraState(key) {
+      const j = this.jira[key];
+      if (!j || j.loading) return { label: '…', dot: '', loading: true };
+      if (j.not_found) return { label: this.t('history.jiraNotFound'), dot: '', missing: true };
+      if (j.error) return { label: this.t('history.jiraError'), dot: 'red', title: j.error };
+      const dot = { done: 'green', indeterminate: 'blue', new: '' }[j.status_category] ?? 'yellow';
+      return { label: j.status, dot, title: [j.type, j.summary, j.assignee && this.t('history.assignee', { name: j.assignee })].filter(Boolean).join(' · ') };
+    },
+    /** Keys worth showing for a row: guessed keys that Jira does not know are hidden. */
+    rowJiraKeys(r) { return r.jira_guessed ? r.jira_keys.filter(k => !this.jira[k]?.not_found) : r.jira_keys; },
+    get historyProjects() {
+      const ids = [...new Set(this.allHistory.items.map(r => r.pid))];
+      return ids.map(id => ({ id, name: this.project(id)?.name || `#${id}` })).sort((a, b) => a.name.localeCompare(b.name));
+    },
+    get filteredHistory() {
+      const f = this.historyFilter;
+      const q = f.query.trim().toLowerCase();
+      return this.allHistory.items.filter(r => {
+        if (f.project && r.pid !== +f.project) return false;
+        if (f.verdict && (r.verdict || '') !== f.verdict) return false;
+        const keys = this.rowJiraKeys(r);
+        if (f.jira === 'none' && keys.length) return false;
+        if (f.jira && f.jira !== 'none' && !keys.some(k => this.jira[k]?.status_category === f.jira)) return false;
+        if (q && !(`${r.title} !${r.iid} ${keys.join(' ')} ${this.project(r.pid)?.name || ''}`.toLowerCase().includes(q))) return false;
+        return true;
+      });
+    },
+    openHistoryReview(r) {
+      const latest = this.reviews[`${r.pid}/${r.iid}`];
+      this.pendingPick = latest && latest.id === r.id ? null : r.id;
+      if (this.detail?.pid === r.pid && this.detail?.iid === r.iid) {
+        this.historyPick = this.pendingPick;
+        this.pendingPick = null;
+      }
+      this.openMR(r.pid, r.iid);
     },
     /** Keep a just-finished review in memory (the server has already stored it). */
     rememberReview(pid, iid, review, meta = {}) {
@@ -372,6 +484,9 @@ function app() {
           this.listQuery = '';
           this.ensureList(pid, this.listState);
         }
+      } else if (parts[0] === 'history') {
+        this.route = { view: 'history', pid: null, iid: null, tab: '' };
+        if (!this.allHistory.loaded && !this.allHistory.loading) this.loadAllHistory();
       } else if (parts[0] === 'settings') {
         this.route = { view: 'settings', pid: null, iid: null, tab: parts[1] || '' };
         if (!this.settings.items.length) this.loadSettings();
@@ -391,6 +506,7 @@ function app() {
     refreshCurrent() {
       if (this.route.view === 'project') { this.ensureList(this.route.pid, this.listState, true); this.ensureList(this.route.pid, 'opened', true); }
       else if (this.route.view === 'mr') this.loadDetail(this.route.pid, this.route.iid);
+      else if (this.route.view === 'history') this.refreshHistory();
       else this.loadProjects(true);
     },
 

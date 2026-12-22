@@ -86,6 +86,8 @@ func main() {
 		api.DELETE("/projects/:pid/merge-requests/:id/reviews", rt.Handle((*rs).DeleteReviews))
 
 		api.GET("/reviews", rt.Handle((*rs).ListReviews))
+		api.GET("/reviews/history", rt.Handle((*rs).AllReviews))
+		api.GET("/jira/issues", rt.Handle((*rs).JiraIssues))
 		api.POST("/reviews/import", rt.Handle((*rs).ImportReviews))
 
 		api.GET("/settings", rt.GetSettings)

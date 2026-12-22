@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // pure Go driver, works with CGO_ENABLED=0
@@ -27,6 +28,7 @@ type ReviewRecord struct {
 	Verdict   string          `json:"verdict"`
 	Score     int             `json:"score"`
 	Engine    string          `json:"engine"`
+	JiraKeys  []string        `json:"jira_keys"` // Jira issues used as task context
 	CreatedAt string          `json:"created_at"`
 	Review    json.RawMessage `json:"review"`
 }
@@ -46,6 +48,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 	verdict    TEXT NOT NULL DEFAULT '',
 	score      INTEGER NOT NULL DEFAULT 0,
 	engine     TEXT NOT NULL DEFAULT '',
+	jira_keys  TEXT NOT NULL DEFAULT '',
 	review     TEXT NOT NULL,
 	created_at TEXT NOT NULL
 );
@@ -71,8 +74,40 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("cannot initialise database schema: %v", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("cannot migrate database schema: %v", err)
+	}
 	_ = os.Chmod(path, 0o600) // contains tokens entered in the UI
 	return &Store{db: db, path: path}, nil
+}
+
+// migrate adds columns introduced after the first release to existing databases.
+func migrate(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(reviews)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid, notNull, pk int
+			name, typ        string
+			def              sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &def, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	rows.Close()
+	if !cols["jira_keys"] {
+		if _, err := db.Exec(`ALTER TABLE reviews ADD COLUMN jira_keys TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) Path() string { return s.path }
@@ -126,9 +161,9 @@ func (s *Store) SaveReview(rec *ReviewRecord) error {
 	if rec.CreatedAt == "" {
 		rec.CreatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	res, err := s.db.Exec(`INSERT INTO reviews (project_id, iid, sha, title, verdict, score, engine, review, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		rec.ProjectID, rec.IID, rec.SHA, rec.Title, rec.Verdict, rec.Score, rec.Engine, string(rec.Review), rec.CreatedAt)
+	res, err := s.db.Exec(`INSERT INTO reviews (project_id, iid, sha, title, verdict, score, engine, jira_keys, review, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rec.ProjectID, rec.IID, rec.SHA, rec.Title, rec.Verdict, rec.Score, rec.Engine, strings.Join(rec.JiraKeys, ","), string(rec.Review), rec.CreatedAt)
 	if err != nil {
 		return err
 	}
@@ -136,16 +171,20 @@ func (s *Store) SaveReview(rec *ReviewRecord) error {
 	return nil
 }
 
-const reviewColumns = `id, project_id, iid, sha, title, verdict, score, engine, review, created_at`
+const reviewColumns = `id, project_id, iid, sha, title, verdict, score, engine, jira_keys, review, created_at`
 
 func scanReviews(rows *sql.Rows) ([]ReviewRecord, error) {
 	defer rows.Close()
 	out := []ReviewRecord{}
 	for rows.Next() {
 		var r ReviewRecord
-		var review string
-		if err := rows.Scan(&r.ID, &r.ProjectID, &r.IID, &r.SHA, &r.Title, &r.Verdict, &r.Score, &r.Engine, &review, &r.CreatedAt); err != nil {
+		var review, jiraKeys string
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.IID, &r.SHA, &r.Title, &r.Verdict, &r.Score, &r.Engine, &jiraKeys, &review, &r.CreatedAt); err != nil {
 			return nil, err
+		}
+		r.JiraKeys = []string{}
+		if jiraKeys != "" {
+			r.JiraKeys = strings.Split(jiraKeys, ",")
 		}
 		r.Review = json.RawMessage(review)
 		out = append(out, r)
@@ -159,6 +198,15 @@ func (s *Store) LatestReviews(projectID, limit int) ([]ReviewRecord, error) {
 		SELECT MAX(id) FROM reviews WHERE (? = 0 OR project_id = ?) GROUP BY project_id, iid
 	) ORDER BY id DESC LIMIT ?`
 	rows, err := s.db.Query(q, projectID, projectID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return scanReviews(rows)
+}
+
+// AllReviews returns every stored review (optionally of one project), newest first.
+func (s *Store) AllReviews(projectID, limit int) ([]ReviewRecord, error) {
+	rows, err := s.db.Query(`SELECT `+reviewColumns+` FROM reviews WHERE (? = 0 OR project_id = ?) ORDER BY id DESC LIMIT ?`, projectID, projectID, limit)
 	if err != nil {
 		return nil, err
 	}
