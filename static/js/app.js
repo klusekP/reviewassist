@@ -53,7 +53,8 @@ function app() {
   // Jira keys waiting to be fetched (batched; kept outside Alpine's reactive state)
   const jiraPending = new Set();
   let jiraTimer = null;
-  return {
+  // descriptors keep the getters of the module lazy
+  return Object.defineProperties({
     // ---------- state ----------
     config: {},
     lang: 'pl',
@@ -87,6 +88,7 @@ function app() {
     search: '',
     showAllProjects: false,
     toasts: [],
+    confirmBox: { title: '', text: '', action: '', danger: false },
     now: Date.now(),
     ws: null,
     wsConnected: false,
@@ -108,6 +110,7 @@ function app() {
       this.connectWS();
       try { this.config = await this.api('/api/v1/config'); } catch (e) { this.toast(this.t('toast.noConfig'), e.message, 'red'); }
       if (!readJSON(LS_LANG, null)) { this.lang = normalizeLang(this.config.ui_language) || this.lang; this.applyLang(); }
+      this.loadDevList();
       await this.loadReviews();
       await this.migrateLocalReviews();
       await this.loadProjects();
@@ -157,7 +160,7 @@ function app() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       try {
         this.ws = new WebSocket(`${proto}//${location.host}/api/v1/ws`);
-        this.ws.onopen = () => { this.wsConnected = true; };
+        this.ws.onopen = () => { this.wsConnected = true; if (this.dev.loaded) this.refreshDev(); };
         this.ws.onmessage = e => this.onWS(e);
         this.ws.onclose = () => { this.wsConnected = false; setTimeout(() => this.connectWS(), 4000); };
       } catch { setTimeout(() => this.connectWS(), 4000); }
@@ -166,6 +169,7 @@ function app() {
     onWS(e) {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
+      if (msg.type === 'dev_task') { this.onDevMessage(msg); return; }
       const pid = msg.project_id || this.config.default_project_id;
       const key = `${pid}/${msg.mr_id}`;
       if (msg.type === 'review_part') {
@@ -405,7 +409,7 @@ function app() {
       };
     },
     async clearReview(pid, iid) {
-      if (!confirm(this.t('confirm.clearReview', { iid }))) return;
+      if (!await this.ask({ title: this.t('confirm.clearReviewTitle', { iid }), text: this.t('confirm.clearReview'), action: this.t('confirm.clearReviewAction'), danger: true })) return;
       try {
         await this.api(`/api/v1/projects/${pid}/merge-requests/${iid}/reviews`, { method: 'DELETE' });
         delete this.reviews[`${pid}/${iid}`];
@@ -487,6 +491,10 @@ function app() {
       } else if (parts[0] === 'history') {
         this.route = { view: 'history', pid: null, iid: null, tab: '' };
         if (!this.allHistory.loaded && !this.allHistory.loading) this.loadAllHistory();
+      } else if (parts[0] === 'dev') {
+        this.route = { view: 'dev', id: parts[1] ? +parts[1] : null, pid: null, iid: null, tab: '' };
+        if (this.route.id) this.openDevTask(this.route.id);
+        else this.loadDevList();
       } else if (parts[0] === 'settings') {
         this.route = { view: 'settings', pid: null, iid: null, tab: parts[1] || '' };
         if (!this.settings.items.length) this.loadSettings();
@@ -637,11 +645,13 @@ function app() {
     /** Unified diff of one file with AI comments inline under the commented lines. */
     diffHTML(fi) {
       const f = this.detail?.files[fi];
-      if (!f) return '';
+      return f ? this.renderDiff(f, fi, this.fileIssues(f.new_path)) : '';
+    },
+    renderDiff(f, fi, issues = []) {
       if (!f.rows.length) return `<div class="diff-empty">${escapeHtml(this.t(f.deleted_file ? 'mr.fileDeleted' : 'mr.noTextChanges'))}</div>`;
       const byLine = {};
       const shown = new Set();
-      for (const i of this.fileIssues(f.new_path)) {
+      for (const i of issues) {
         const n = parseInt(i.line, 10);
         if (n > 0) (byLine[n] ||= []).push(i);
       }
@@ -739,6 +749,7 @@ function app() {
         if (changed.includes('UI_LANGUAGE')) this.setLang(this.config.ui_language, false); // new default replaces the browser choice
         if (data.restart_required?.length) this.toast(this.t('toast.savedRestart'), this.t('toast.savedRestartText', { keys: data.restart_required.join(', ') }), 'yellow', 9000);
         else this.toast(this.t('toast.saved'), this.t('toast.savedText', { n: changed.length }), 'green');
+        if (changed.some(k => /^(DEV|JIRA)_/.test(k))) this.loadDevList();
         if (changed.some(k => k.startsWith('GITLAB_'))) { this.lists = {}; await this.loadProjects(true); }
       } catch (e) {
         this.toast(this.t('toast.saveFailed'), e.message, 'red', 9000);
@@ -759,10 +770,21 @@ function app() {
     scrollToGroup(gid) { document.getElementById('sg-' + gid)?.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
 
     // ---------- toasts ----------
+    /** In-app replacement of confirm(): resolves to true only when the user presses the action button. */
+    async ask(box) {
+      this.confirmBox = { danger: false, ...box };
+      await this.$nextTick(); // the texts and the focused button have to be in place first
+      const el = this.$refs.confirm;
+      if (el.open) return false;
+      el.returnValue = ''; // Esc keeps the previous value
+      el.showModal();
+      return new Promise(resolve => { this._confirmDone = resolve; });
+    },
+    answerConfirm(ok) { this._confirmDone?.(ok); this._confirmDone = null; },
     toast(title, text, dot = 'green', ms = 5000) {
       const id = Math.random().toString(36).slice(2);
       this.toasts.push({ id, title, text, dot });
       setTimeout(() => { this.toasts = this.toasts.filter(t => t.id !== id); }, ms);
     },
-  };
+  }, Object.getOwnPropertyDescriptors(devModule()));
 }

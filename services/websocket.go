@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -20,6 +21,7 @@ const (
 	MessageTypeReview     = "review"
 	MessageTypeReviewPart = "review_part"
 	MessageTypeError      = "review_error"
+	MessageTypeDevTask    = "dev_task"
 )
 
 type WSMessage struct {
@@ -32,6 +34,8 @@ type WSMessage struct {
 	TotalFiles int         `json:"total_files,omitempty"`
 	Error      string      `json:"error,omitempty"`
 	Message    string      `json:"message,omitempty"`
+	TaskID     int64       `json:"task_id,omitempty"`
+	Status     string      `json:"status,omitempty"`
 }
 
 type WSHub struct {
@@ -69,14 +73,17 @@ func (h *WSHub) Run() {
 			h.mu.Unlock()
 
 		case message := <-h.broadcast:
-			h.mu.RLock()
+			// drop broken clients here: sending to h.unregister from this goroutine would deadlock
+			h.mu.Lock()
 			for client := range h.clients {
+				_ = client.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if err := client.WriteMessage(websocket.TextMessage, message); err != nil {
 					logrus.Warnf("[WS] Write error: %v", err)
-					h.unregister <- client
+					delete(h.clients, client)
+					client.Close()
 				}
 			}
-			h.mu.RUnlock()
+			h.mu.Unlock()
 		}
 	}
 }
@@ -109,6 +116,19 @@ func (h *WSHub) BroadcastReview(projectID, mrID int, review interface{}) {
 	}
 	h.broadcast <- data
 	logrus.Infof("[WS] Broadcast review for MR %d to %d clients", mrID, len(h.clients))
+}
+
+// BroadcastDevTask tells the panel that a development task changed; the panel then fetches the
+// details over HTTP. Never blocks: a lost notification only delays the refresh.
+func (h *WSHub) BroadcastDevTask(taskID int64, status string) {
+	data, err := json.Marshal(WSMessage{Type: MessageTypeDevTask, TaskID: taskID, Status: status})
+	if err != nil {
+		return
+	}
+	select {
+	case h.broadcast <- data:
+	default:
+	}
 }
 
 func (h *WSHub) HandleWS(c *gin.Context) {

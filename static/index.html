@@ -12,10 +12,11 @@
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script src="/static/js/i18n.js"></script>
+  <script src="/static/js/dev.js"></script>
   <script src="/static/js/app.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
 </head>
-<body x-data="app()" x-init="init()">
+<body x-data="app()">
 
 <!-- icon sprite -->
 <svg width="0" height="0" style="position:absolute">
@@ -37,6 +38,7 @@
   <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
   <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 3"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></symbol>
 </svg>
 
 <div class="app">
@@ -50,6 +52,7 @@
 
     <div class="side-actions">
       <button class="btn-primary-wide" @click="go('#/')"><svg class="icon"><use href="#i-dashboard"/></svg><span x-text="t('nav.overview')"></span></button>
+      <button class="btn-square dev-nav" :class="{ active: route.view === 'dev' }" :title="t('nav.dev')" @click="go('#/dev')"><svg class="icon"><use href="#i-code"/></svg><span class="count-badge" x-show="devAttention" x-text="devAttention"></span><span class="dot purple pulse" x-show="!devAttention && devWorkingCount"></span></button>
       <button class="btn-square" :class="{ active: route.view === 'history' }" :title="t('nav.history')" @click="go('#/history')"><svg class="icon"><use href="#i-history"/></svg></button>
       <button class="btn-square" :title="t('nav.refreshProjects')" @click="loadProjects(true)"><svg class="icon"><use href="#i-refresh"/></svg></button>
       <button class="btn-square" :class="{ active: route.view === 'settings' }" :title="t('common.settings')" @click="go('#/settings')"><svg class="icon"><use href="#i-gear"/></svg></button>
@@ -321,6 +324,264 @@
             </template>
           </div>
         </div>
+      </div>
+    </template>
+
+    <!-- ---------- JIRA TASKS: LIST ---------- -->
+    <template x-if="route.view === 'dev' && !route.id">
+      <div style="display: contents">
+        <div class="page-head">
+          <div class="page-title" x-text="t('dev.title')"></div>
+          <div class="segmented">
+            <template x-for="g in ['open', 'done', 'dismissed']" :key="g">
+              <button :class="{ on: devFilter === g }" @click="devFilter = g"><span x-text="t('dev.tab.' + g)"></span> <span class="n" x-text="devGroup(g).length"></span></button>
+            </template>
+          </div>
+          <div class="head-actions">
+            <label class="dev-filter" x-show="devFilter === 'open'"><span class="faint" x-text="t('dev.col.jira') + ':'"></span>
+              <select class="input" @change="setDevJiraStatus($event.target.value)">
+                <template x-for="s in devJiraStatuses" :key="s.name"><option :value="s.name" x-text="s.name + ' (' + s.n + ')'" :selected="s.name === devStatusPick"></option></template>
+                <option value="*" x-text="t('mr.all')" :selected="devStatusPick === '*'"></option>
+              </select>
+            </label>
+            <span class="faint hide-md" x-show="dev.lastSync" x-text="t('dev.lastSync', { when: relTime(dev.lastSync) })"></span>
+            <button class="btn-ghost" @click="syncDev()" :disabled="dev.syncing || !dev.jiraEnabled">
+              <template x-if="dev.syncing"><span class="spinner"></span></template>
+              <template x-if="!dev.syncing"><svg class="icon"><use href="#i-refresh"/></svg></template>
+              <span x-text="t('dev.sync')"></span>
+            </button>
+          </div>
+        </div>
+        <div class="content">
+          <div class="dev-note" x-show="dev.jiraEnabled && !dev.enabled"><span x-text="t('dev.disabled')"></span> <a href="#/settings" x-text="t('dash.openSettings')"></a></div>
+          <div class="dev-note del" x-show="dev.syncError" x-text="t('dev.syncError', { msg: dev.syncError })"></div>
+          <div class="table-card">
+            <table class="grid fixed" x-show="devRows.length">
+              <colgroup><col style="width: 200px" /><col /><col class="hide-md" style="width: 240px" /><col class="hide-md" style="width: 170px" /><col style="width: 128px" /></colgroup>
+              <thead><tr><th x-text="t('list.status')"></th><th x-text="t('dev.col.task')"></th><th class="hide-md" x-text="t('dev.col.repo')"></th><th class="hide-md" x-text="t('dev.col.jira')"></th><th class="num" x-text="t('list.updated')"></th></tr></thead>
+              <tbody>
+                <template x-for="d in devRows" :key="d.id">
+                  <tr @click="go('#/dev/' + d.id)">
+                    <td><span class="status-pill"><span class="dot" :class="devStatus(d).dot"></span><span x-text="devStatus(d).label"></span></span></td>
+                    <td>
+                      <div class="mr-title" :title="d.summary"><span class="t" x-text="d.summary"></span></div>
+                      <div class="mr-sub"><a class="jira-key" :href="d.url" target="_blank" rel="noopener" @click.stop><span x-text="d.issue_key"></span><svg class="icon icon-sm"><use href="#i-external"/></svg></a><span class="faint" x-text="d.type"></span><span class="chip ok" x-show="d.active && d.in_sprint" :title="t('dev.sprintTitle')" x-text="t('dev.sprint')"></span><span class="chip" :class="{ warn: devHasReview(d) }" x-show="d.open_mr || d.mr_iid" x-text="'MR !' + (d.open_mr?.iid || d.mr_iid) + (devHasReview(d) ? ' · ' + t('dev.reviewShort', { n: d.review_open }) : '')"></span></div>
+                    </td>
+                    <td class="hide-md muted ellipsis" x-text="d.project_path || '—'"></td>
+                    <td class="hide-md muted"><span x-show="d.active" x-text="d.jira_status"></span><span class="chip" x-show="!d.active" :title="t('dev.inactiveTitle')" x-text="t('dev.inactive')"></span></td>
+                    <td class="num faint" x-text="relTime(d.updated_at)"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+            <template x-if="!devRows.length">
+              <div class="empty">
+                <template x-if="dev.error"><div><h3 x-text="t('dev.syncFailed')"></h3><span x-text="dev.error"></span></div></template>
+                <template x-if="!dev.error && dev.loaded && !dev.jiraEnabled"><div><h3 x-text="t('dev.noJira')"></h3><span x-text="t('dev.noJiraText')"></span><br /><a class="btn-primary" href="#/settings" x-text="t('dash.openSettings')"></a></div></template>
+                <template x-if="!dev.error && dev.loaded && dev.jiraEnabled"><div><h3 x-text="t('dev.empty')"></h3><span x-show="devFilter === 'open'" x-text="t('dev.emptyText')"></span></div></template>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- ---------- JIRA TASKS: ONE TASK ---------- -->
+    <template x-if="route.view === 'dev' && route.id">
+      <div style="display: contents">
+        <template x-if="!devTask">
+          <div class="content">
+            <div class="skeleton" x-show="!devTaskError" style="width: 40%; height: 22px"></div>
+            <div class="empty" x-show="devTaskError"><h3 x-text="t('dev.loadFailed')"></h3><span x-text="devTaskError"></span><br /><a class="btn-primary" href="#/dev" x-text="t('dev.back')"></a></div>
+          </div>
+        </template>
+        <template x-if="devTask">
+          <div style="display: contents">
+            <div class="mr-head">
+              <div class="mr-head-top">
+                <div style="min-width: 0; flex: 1">
+                  <a class="faint dev-back" href="#/dev" x-text="'← ' + t('dev.back')"></a>
+                  <h1 x-text="devTask.summary"></h1>
+                  <div class="mr-meta">
+                    <a class="chip jira" :href="devTask.url" target="_blank" rel="noopener"><span class="mono" x-text="devTask.issue_key"></span><span class="jira-status" x-text="devTask.jira_status"></span><svg class="icon icon-sm"><use href="#i-external"/></svg></a>
+                    <span class="chip ok" x-show="devTask.active && devTask.in_sprint" :title="t('dev.sprintTitle')" x-text="t('dev.sprint')"></span>
+                    <span class="chip" x-show="!devTask.active" :title="t('dev.inactiveTitle')" x-text="t('dev.inactive')"></span>
+                    <template x-if="devTask.project_path"><span class="muted"><span x-text="devTask.project_path"></span> <span class="branch" x-text="(devTask.branch ? devTask.branch + ' ← ' : '') + devTask.target_branch"></span></span></template>
+                    <span class="faint mono dev-dir" x-show="devTask.worktree_dir" x-text="devTask.worktree_dir"></span>
+                  </div>
+                </div>
+                <span class="status-pill"><span class="dot" :class="devStatus(devTask).dot"></span><span x-text="devStatus(devTask).label"></span></span>
+                <button class="btn-outline" x-show="['analyzing', 'checking', 'developing'].includes(devTask.status)" :disabled="devBusy" @click="devAction('stop')"><svg class="icon icon-sm"><use href="#i-x"/></svg><span x-text="t('dev.stop')"></span></button>
+                <button class="btn-primary" x-show="devTask.mr_url && ['mr', 'fixes', 'review'].includes(devTask.status)" :disabled="devBusy" @click="devFinish()" x-text="'✓ ' + t('dev.finish')"></button>
+                <button class="btn-ghost" x-show="devCanPrepare || devTask.status === 'review'" :disabled="devBusy" @click="devDismiss()" x-text="t('dev.dismiss')"></button>
+                <button class="btn-outline" x-show="['done', 'dismissed'].includes(devTask.status)" :disabled="devBusy" @click="devAction('reopen')" x-text="t(devTask.status === 'done' ? 'dev.reopen' : 'dev.restore')"></button>
+              </div>
+              <div class="dev-steps">
+                <template x-for="(s, i) in devSteps" :key="s.id"><div class="dev-step" :class="s.state"><i x-text="s.state === 'done' ? '✓' : i + 1"></i><span x-text="s.label"></span></div></template>
+              </div>
+              <template x-if="devIsWorking">
+                <div class="progress"><span class="dot purple pulse"></span><b x-text="devStatus(devTask).label"></b><div class="bar indeterminate"><i></i></div><span class="mono faint" x-text="elapsed(devTask.started_at)"></span></div>
+              </template>
+            </div>
+
+            <div class="content">
+              <div class="dev-layout">
+                <div style="min-width: 0">
+                  <template x-if="devTask.error">
+                    <div class="card dev-error"><h3 class="del" x-text="t('dev.errorTitle')"></h3><div class="muted" style="white-space: pre-wrap; overflow-wrap: anywhere" x-text="devTask.error"></div></div>
+                  </template>
+
+                  <template x-if="devMR">
+                    <div class="card"><h3 x-text="t('dev.mrTitleCard') + ' !' + devMR.iid"></h3>
+                      <div class="faint mono dev-dir" x-show="devMR.title" x-text="devMR.title"></div>
+                      <p class="dev-review-state" :class="{ open: devTask.review_open }" x-text="devTask.review_open ? t('dev.reviewOpen', { n: devTask.review_open }) : t('dev.reviewNone')"></p>
+                      <p class="dev-ci" x-show="devTask.ci_status && devTask.mr_iid === devMR.iid"><span class="dot" :class="devCIDot(devTask)"></span><a :href="devTask.ci_url || devMR.url" target="_blank" rel="noopener" x-text="t('dev.ci.' + devTask.ci_status)"></a><span class="faint" x-show="devTask.ci_watch" x-text="t('dev.ciWillMove', { status: dev.reviewStatus })"></span></p>
+                      <p class="dev-ci" x-show="devTask.ai_review && devTask.mr_iid === devMR.iid"><span class="dot" :class="devAI.dot"></span><a :href="'#/p/' + devTask.project_id + '/mr/' + devTask.mr_iid" x-text="devAI.label"></a><span class="faint" x-show="devTask.ai_review === 'done' && config.post_to_gitlab && config.gitlab_mode === 'draft'" x-text="t('dev.aiDrafts')"></span></p>
+                      <div class="dev-buttons">
+                        <button x-show="devCanCheckReview" :class="devTask.review_open && devTask.status !== 'fixes' ? 'btn-primary' : 'btn-outline'" :disabled="devBusy" @click="devAction('check-review')" x-text="t(devTask.status === 'fixes' ? 'dev.checkReviewAgain' : 'dev.checkReview')"></button>
+                        <a class="btn-outline" :href="devMR.url" target="_blank" rel="noopener"><svg class="icon icon-sm"><use href="#i-external"/></svg><span x-text="t('dev.openMR')"></span></a>
+                      </div>
+                    </div>
+                  </template>
+
+                  <!-- review comments: approval before the code is changed -->
+                  <template x-if="devTask.status === 'fixes'">
+                    <div class="card dev-form">
+                      <h3 x-text="t('dev.fixesTitle')"></h3>
+                      <div class="md" x-html="md(devTask.fix_summary || '')"></div>
+                      <template x-for="f in devTask.fixes || []" :key="f.id">
+                        <div class="dev-fix">
+                          <label class="dev-check"><input type="checkbox" x-model="devForm.fixes[f.id]" /><b x-text="f.title"></b><span class="chip" :class="{ fix: 'warn', no_change: '', unclear: 'danger' }[f.verdict]" x-text="t('dev.verdict.' + f.verdict)"></span></label>
+                          <div class="dev-fix-body">
+                            <a class="faint mono dev-dir" :href="f.url" target="_blank" rel="noopener" x-text="f.file ? f.file + ':' + f.line : t('dev.generalComment')"></a>
+                            <div class="md" x-html="md(f.plan)"></div>
+                            <details><summary class="faint" x-text="t('dev.showComment')"></summary><div class="md dev-quote" x-html="md(f.comment)"></div></details>
+                            <textarea class="input" rows="2" x-show="f.verdict === 'unclear' || (f.verdict === 'no_change' && devForm.fixes[f.id])" x-model="devForm.fixNotes[f.id]" :placeholder="t('dev.fixNote')"></textarea>
+                          </div>
+                        </div>
+                      </template>
+                      <label class="dev-field"><span x-text="t('dev.prompt')"></span><textarea class="input" rows="3" x-model="devForm.fixPrompt" :placeholder="t('dev.promptPlaceholder')"></textarea></label>
+                      <div class="dev-buttons">
+                        <button class="btn-primary" :disabled="devBusy || (!devFixCount && !devForm.fixPrompt.trim())" @click="devFix()"><svg class="icon icon-sm" style="fill: currentColor"><use href="#i-play"/></svg><span x-text="t('dev.approveFixes', { n: devFixCount })"></span></button>
+                        <button class="btn-ghost" :disabled="devBusy" :title="t('dev.skipFixesTitle')" @click="devAction('skip-fixes')" x-text="t('dev.skipFixes')"></button>
+                      </div>
+                      <small class="faint" x-text="t('dev.fixesNothingPushed')"></small>
+                    </div>
+                  </template>
+
+                  <template x-if="devTask.result">
+                    <div class="card">
+                      <h3 x-text="t('dev.result')"></h3><div class="md" x-html="md(devTask.result)"></div>
+                      <template x-if="devTask.tests"><div style="margin-top: 14px"><h3 x-text="t('dev.tests')"></h3><div class="md" x-html="md(devTask.tests)"></div></div></template>
+                    </div>
+                  </template>
+
+                  <!-- approval 1: write the code -->
+                  <template x-if="devCanPrepare">
+                    <div class="card dev-form">
+                      <template x-if="(devTask.questions || []).length">
+                        <div>
+                          <h3 x-text="t('dev.questions')"></h3>
+                          <template x-for="q in devTask.questions" :key="q.id">
+                            <label class="dev-field"><b x-text="q.question"></b><small class="faint" x-show="q.why" x-text="q.why"></small><textarea class="input" rows="2" x-model="devForm.answers[q.id]" :placeholder="t('dev.answerPlaceholder')"></textarea></label>
+                          </template>
+                        </div>
+                      </template>
+
+                      <h3 x-text="t('dev.workspace')"></h3>
+                      <div class="dev-warn" x-show="devTask.needs_project" x-text="t('dev.needsRepo')"></div>
+                      <div class="dev-row">
+                        <label class="dev-field"><span x-text="t('dev.repo')"></span>
+                          <select class="input" @change="setDevProject($event.target.value)">
+                            <option value="0" x-text="t('dev.chooseRepo')" :selected="!devForm.project_id"></option>
+                            <template x-for="p in projects" :key="p.id"><option :value="p.id" x-text="p.path_with_namespace" :selected="p.id === devForm.project_id"></option></template>
+                          </select>
+                        </label>
+                        <label class="dev-field"><span x-text="t('dev.targetBranch')"></span><input class="input mono" x-model.trim="devForm.target_branch" /></label>
+                      </div>
+                      <div class="dev-suggest" x-show="(devTask.candidates || []).length">
+                        <span class="faint" x-text="t('dev.suggested')"></span>
+                        <template x-for="id in devTask.candidates || []" :key="id"><button type="button" class="chip" @click="setDevProject(id)" x-text="project(id)?.path_with_namespace || id"></button></template>
+                      </div>
+
+                      <label class="dev-field"><span x-text="t('dev.prompt')"></span><textarea class="input" rows="4" x-model="devForm.prompt" :placeholder="t('dev.promptPlaceholder')"></textarea></label>
+                      <div class="dev-warn" x-show="devRepoChanged" x-text="t('dev.repoChanged')"></div>
+                      <div class="dev-buttons">
+                        <button class="btn-primary" x-show="devTask.status === 'ready' || (devTask.status === 'failed' && devTask.plan)" :disabled="devBusy || devRepoChanged || !devForm.project_id" @click="devApprove()"><svg class="icon icon-sm" style="fill: currentColor"><use href="#i-play"/></svg><span x-text="t('dev.approve')"></span></button>
+                        <button :class="devTask.status === 'needs_info' || devTask.status === 'new' ? 'btn-primary' : 'btn-outline'" :disabled="devBusy || (devTask.needs_project && !devForm.project_id)" @click="devAnalyze()" x-text="t(devTask.status === 'new' ? 'dev.analyze' : devTask.status === 'needs_info' ? 'dev.sendAnswers' : 'dev.reanalyze')"></button>
+                        <button class="btn-ghost" x-show="devTask.status === 'needs_info' && devForm.project_id && !devRepoChanged" :disabled="devBusy" @click="devApprove()" x-text="t(devUnanswered ? 'dev.approveAnyway' : 'dev.approve')"></button>
+                      </div>
+                      <small class="faint" x-text="t('dev.nothingPushed')"></small>
+                      <small class="faint" x-show="!dev.canRun"><span x-text="t('dev.noTests')"></span> <a href="#/settings" style="text-decoration: underline" x-text="t('common.settings')"></a></small>
+                    </div>
+                  </template>
+
+                  <!-- corrections: before or after opening the MR -->
+                  <template x-if="['review', 'mr'].includes(devTask.status)">
+                  <div class="card dev-form">
+                    <h3 x-text="t('dev.reviseTitle')"></h3>
+                    <label class="dev-field"><textarea class="input" rows="3" x-model="devForm.feedback" :placeholder="t('dev.revisePlaceholder')"></textarea></label>
+                    <div class="dev-buttons"><button class="btn-outline" :disabled="devBusy || !devForm.feedback.trim()" @click="devRevise()" x-text="t('dev.revise')"></button></div>
+                  </div>
+                  </template>
+
+                  <!-- approval 2: commit, push, MR -->
+                  <template x-if="devTask.status === 'review'">
+                    <div>
+                      <div class="card dev-form">
+                        <h3><svg class="icon icon-sm"><use href="#i-merge"/></svg><span x-text="t(devTask.mr_iid ? 'dev.publishFixesTitle' : 'dev.publishTitle')"></span></h3>
+                        <div class="dev-row">
+                          <label class="dev-field"><span x-text="t('dev.branch')"></span><input class="input mono" x-model.trim="devForm.branch" :disabled="!!devTask.mr_iid" /></label>
+                          <label class="dev-field"><span x-text="t('dev.targetBranch')"></span><input class="input mono" :value="devTask.target_branch" disabled /></label>
+                        </div>
+                        <label class="dev-field"><span x-text="t('dev.commitMessage')"></span><textarea class="input mono" rows="3" x-model="devForm.commit_message"></textarea></label>
+                        <label class="dev-field" x-show="!devTask.mr_iid"><span x-text="t('dev.mrTitle')"></span><input class="input" x-model="devForm.mr_title" /></label>
+                        <label class="dev-field" x-show="!devTask.mr_iid"><span x-text="t('dev.mrDescription')"></span><textarea class="input" rows="6" x-model="devForm.mr_description"></textarea></label>
+                        <label class="dev-check" x-show="!devTask.mr_iid"><input type="checkbox" x-model="devForm.draft" /><span x-text="t('dev.draft')"></span></label>
+                        <div class="dev-buttons"><button class="btn-primary" :disabled="devBusy || !!devForm.feedback.trim() || !devForm.branch || !devForm.commit_message.trim() || !devForm.mr_title.trim()" @click="devPublish()" x-text="t(devTask.mr_iid ? 'dev.publishFixes' : 'dev.publish')"></button></div>
+                        <small class="faint" x-show="dev.autoReview" x-text="t('dev.publishReviews')"></small>
+                        <small class="faint" x-show="dev.moveJira" x-text="t('dev.publishMoves', { status: dev.reviewStatus })"></small>
+                      </div>
+                      <div class="section-title"><span x-text="t('dev.changes')"></span> <span class="faint"><span x-text="tn('common.files', devFiles.length)"></span> <span class="add mono" x-text="'+' + devStats.add"></span> <span class="del mono" x-text="'−' + devStats.del"></span></span></div>
+                      <template x-for="(f, fi) in devFiles" :key="f.new_path">
+                        <div class="diff-file">
+                          <div class="diff-file-head" @click="f.open = !f.open">
+                            <span class="tree-chevron" :class="{ open: f.open }"><svg class="icon icon-sm"><use href="#i-chevron"/></svg></span>
+                            <span class="path ellipsis" x-text="f.new_path"></span>
+                            <span class="chip ok" x-show="f.new_file" x-text="t('mr.newFile')"></span>
+                            <span class="chip danger" x-show="f.deleted_file" x-text="t('mr.deletedFile')"></span>
+                            <span class="chip" x-show="f.renamed_file" x-text="t('mr.renamedFrom', { path: f.old_path })"></span>
+                            <span class="stats"><span class="add" x-text="'+' + f.add"></span><span class="del" x-text="'−' + f.del"></span></span>
+                          </div>
+                          <div x-show="f.open" x-html="renderDiff(f, 'dev' + fi)"></div>
+                        </div>
+                      </template>
+                    </div>
+                  </template>
+
+                  <template x-if="devTask.understanding"><div class="card"><h3 x-text="t('dev.understanding')"></h3><div class="md" x-html="md(devTask.understanding)"></div></div></template>
+                  <template x-if="devTask.plan"><div class="card"><h3 x-text="t('dev.plan')"></h3><div class="md" x-html="md(devTask.plan)"></div></div></template>
+                  <template x-if="(devTask.answers || []).length || (devTask.prompt && !devCanPrepare)">
+                    <div class="card"><h3 x-text="t('dev.answers')"></h3>
+                      <template x-for="(a, i) in devTask.answers || []" :key="i"><div style="margin-bottom: 8px"><div class="faint" x-text="a.question"></div><div style="white-space: pre-wrap" x-text="a.answer"></div></div></template>
+                      <template x-if="devTask.prompt && !devCanPrepare"><div><div class="faint" x-text="t('dev.yourPrompt')"></div><div style="white-space: pre-wrap" x-text="devTask.prompt"></div></div></template>
+                    </div>
+                  </template>
+                </div>
+
+                <aside class="card dev-log-card">
+                  <h3><span class="dot" :class="devStatus(devTask).dot"></span><span x-text="t('dev.log')"></span></h3>
+                  <div class="dev-log" id="dev-log">
+                    <template x-for="e in devEvents" :key="e.id">
+                      <div class="dev-event" :class="e.kind"><time x-text="new Date(e.created_at).toLocaleTimeString(locale)"></time><div x-text="e.text"></div></div>
+                    </template>
+                    <div class="faint" x-show="!devEvents.length" x-text="t('dev.logEmpty')"></div>
+                  </div>
+                </aside>
+              </div>
+            </div>
+          </div>
+        </template>
       </div>
     </template>
 
@@ -777,6 +1038,18 @@
       <button @click="toasts = toasts.filter(x => x.id !== t.id)"><svg class="icon icon-sm"><use href="#i-x"/></svg></button>
     </div>
   </template>
+
+  <!-- ---------- CONFIRMATION ---------- -->
+  <dialog class="modal" x-ref="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-text" @close="answerConfirm($el.returnValue === 'ok')" @click="$event.target === $el && $el.close('')">
+    <form method="dialog" class="modal-body">
+      <h2 id="confirm-title" x-text="confirmBox.title"></h2>
+      <p id="confirm-text" x-text="confirmBox.text"></p>
+      <div class="modal-buttons">
+        <button class="btn-outline" value="" :autofocus="confirmBox.danger" x-text="t('common.cancel')"></button>
+        <button class="btn-primary" value="ok" :autofocus="!confirmBox.danger" :class="{ danger: confirmBox.danger }" x-text="confirmBox.action"></button>
+      </div>
+    </form>
+  </dialog>
 </div>
 
 </body>

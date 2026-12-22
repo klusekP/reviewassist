@@ -22,6 +22,9 @@ and publishes the findings to GitLab as a **draft review** that you check and su
 - 🤖 **Two engines** – one prompt per file to OpenAI, Claude, Kimi, Ollama, MLX or OpenCode, or the
   [Claude Code](https://docs.claude.com/en/docs/claude-code) agent exploring a checkout of the MR
   in read-only mode.
+- 🛠️ **Jira tasks** – an agent implements tasks assigned to you: analysis and questions, your
+  approval, code with a live log, second approval, then commit, push and MR
+  ([details](docs/jira-tasks.md)).
 - 🖥️ **Web panel** – projects tree, MR lists, diff with inline AI comments, review history, settings
   editable in the UI (stored in SQLite), dark and light theme.
 - 🌍 **Languages** – interface in Polish or English, review comments in Polish, English or German.
@@ -67,11 +70,12 @@ codereviewAI/
 │   ├── followup.go            # re-review of previous findings
 │   ├── publish.go             # GitLab inline comments and summary note
 │   ├── gitlab*.go, jira.go    # integrations
+│   ├── dev*.go                # Jira tasks: analysis, coding agent, commit/push/MR
 │   ├── settings.go, store.go  # settings and SQLite storage
 │   ├── runtime.go             # settings API, live reload
 │   ├── i18n/                  # backend translations
 │   └── ai/                    # AI provider clients
-├── static/                    # web panel (Alpine.js): index.html, js/app.js, js/i18n.js, css/
+├── static/                    # web panel (Alpine.js): index.html, js/app.js, js/dev.js, js/i18n.js, css/
 ├── docs/                      # user documentation
 └── env.example                # configuration template
 ```

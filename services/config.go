@@ -37,7 +37,25 @@ type ReviewConfig struct {
 	AgentMaxTurns   int
 	AgentTimeoutMin int
 	AgentUseAPIKey  bool // false: strip ANTHROPIC_API_KEY so Claude Code uses the claude.ai login
+
+	// Development of Jira tasks (services/dev*.go)
+	DevEnabled      bool
+	DevJQL          string
+	DevStatus       string // Jira status of tasks to work on: default list filter, automatic analysis
+	DevAutoReview   bool   // review the MR with this app after every approved push
+	DevMoveJira     bool   // move the Jira task to DevReviewStatus when CI of its MR passes
+	DevReviewStatus string
+	DevPollMin      int
+	DevAutoAnalyze  bool     // analyse new tasks without a click; writing code always needs approval
+	DevCommands     []string // shell command prefixes the developing agent may run (tests, linters)
+	DevBranchPrefix string
+	DevBaseBranch   string // tasks start from this branch and their MRs target it
+	DevMaxTurns     int
+	DevTimeoutMin   int
+	DevConcurrency  int
 }
+
+const defaultDevJQL = `assignee = currentUser() AND statusCategory = "In Progress"`
 
 var defaultDocsPaths = []string{
 	"README.md", "README.rst", "README", "CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md",
@@ -73,6 +91,21 @@ func LoadReviewConfig() *ReviewConfig {
 		AgentMaxTurns:   envInt("CLAUDE_CODE_MAX_TURNS", 60),
 		AgentTimeoutMin: envInt("REVIEW_AGENT_TIMEOUT_MIN", 20),
 		AgentUseAPIKey:  envBool("CLAUDE_CODE_USE_API_KEY", false),
+
+		DevEnabled:      envBool("DEV_ENABLED", true),
+		DevJQL:          envString("DEV_JQL", defaultDevJQL),
+		DevStatus:       envString("DEV_JIRA_STATUS", "In Progress"),
+		DevAutoReview:   envBool("DEV_AUTO_REVIEW", true),
+		DevMoveJira:     envBool("DEV_MOVE_JIRA", true),
+		DevReviewStatus: envString("DEV_JIRA_REVIEW_STATUS", "Codereview"),
+		DevPollMin:      envInt("DEV_POLL_MIN", 5),
+		DevAutoAnalyze:  envBool("DEV_AUTO_ANALYZE", true),
+		DevCommands:     envList("DEV_COMMANDS", nil),
+		DevBranchPrefix: envString("DEV_BRANCH_PREFIX", "feature/"),
+		DevBaseBranch:   envString("DEV_BASE_BRANCH", "develop"),
+		DevMaxTurns:     envInt("DEV_MAX_TURNS", 200),
+		DevTimeoutMin:   envInt("DEV_TIMEOUT_MIN", 60),
+		DevConcurrency:  envInt("DEV_CONCURRENCY", 3),
 	}
 }
 

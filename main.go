@@ -46,6 +46,9 @@ func main() {
 		logrus.Fatalf("Cannot initialise services: %v", err)
 	}
 
+	dev := services.NewDevService(rt, store, wsHub)
+	go dev.Run()
+
 	router := gin.Default()
 
 	router.Use(func(c *gin.Context) {
@@ -93,6 +96,8 @@ func main() {
 		api.GET("/settings", rt.GetSettings)
 		api.PUT("/settings", rt.UpdateSettings)
 		api.POST("/settings/test/:target", rt.TestSettings)
+
+		dev.Routes(api.Group("/dev"))
 
 		// legacy routes - default project (GITLAB_PROJECT_ID)
 		api.GET("/merge-requests", rt.Handle((*rs).GetMergeRequests))

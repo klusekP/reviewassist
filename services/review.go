@@ -238,22 +238,13 @@ func (r *ReviewService) ReviewMergeRequest(c *gin.Context) {
 	}
 	logrus.Infof("[Review] Starting review for project %d MR %d (background)", r.pid(), iid)
 
-	mr, err := r.gitlabService.GetMergeRequest(iid)
+	job, err := r.prepareReview(iid)
 	if err != nil {
-		logrus.Errorf("Error fetching merge request %d: %v", iid, err)
-		c.JSON(http.StatusBadGateway, gin.H{"error": i18n.T(uiLang(c), "api.fetchMR", err.Error())})
+		logrus.Errorf("[Review] MR %d: %v", iid, err)
+		c.JSON(http.StatusBadGateway, gin.H{"error": i18n.Message(uiLang(c), err)})
 		return
 	}
-
-	diffs, err := r.gitlabService.GetMergeRequestDiffs(iid)
-	if err != nil {
-		logrus.Errorf("Error fetching diff for MR %d: %v", iid, err)
-		c.JSON(http.StatusBadGateway, gin.H{"error": i18n.T(uiLang(c), "api.fetchDiff", err.Error())})
-		return
-	}
-
-	reviewable := r.filterDiffs(iid, diffs)
-	if !r.startRunning(iid, len(reviewable)) {
+	if !r.startRunning(iid, len(job.files)) {
 		c.JSON(http.StatusConflict, gin.H{"error": i18n.T(uiLang(c), "api.reviewRunning")})
 		return
 	}
@@ -264,15 +255,34 @@ func (r *ReviewService) ReviewMergeRequest(c *gin.Context) {
 		"message":     "Review started. Results will be delivered via WebSocket.",
 		"project_id":  r.pid(),
 		"mr_id":       iid,
-		"mr_title":    mr.Title,
-		"total_files": len(reviewable),
+		"mr_title":    job.mr.Title,
+		"total_files": len(job.files),
 		"engine":      r.config.Engine,
 	})
 
 	go func() {
 		defer r.stopRunning(iid)
-		r.runReview(mr, reviewable, diffs)
+		_, _ = r.runReview(job) // the panel is notified by runReview
 	}()
+}
+
+// reviewJob is a merge request with its diffs, ready to be reviewed.
+type reviewJob struct {
+	mr    *MergeRequest
+	files []Diff // to review, see filterDiffs
+	all   []Diff
+}
+
+func (r *ReviewService) prepareReview(iid int) (*reviewJob, error) {
+	mr, err := r.gitlabService.GetMergeRequest(iid)
+	if err != nil {
+		return nil, i18n.Errorf("api.fetchMR", err.Error())
+	}
+	diffs, err := r.gitlabService.GetMergeRequestDiffs(iid)
+	if err != nil {
+		return nil, i18n.Errorf("api.fetchDiff", err.Error())
+	}
+	return &reviewJob{mr: mr, files: r.filterDiffs(iid, diffs), all: diffs}, nil
 }
 
 // GetConfig exposes non-secret settings for the UI.
@@ -324,25 +334,29 @@ type fileResult struct {
 	failed bool
 }
 
-func (r *ReviewService) runReview(mr *MergeRequest, diffs []Diff, allDiffs []Diff) {
+// runReview reviews a merge request, publishes and stores the result and notifies the panel.
+func (r *ReviewService) runReview(job *reviewJob) (review *ai.CodeReview, err error) {
+	mr, diffs, allDiffs := job.mr, job.files, job.all
 	iid := mr.IID
 	defer func() {
 		if rec := recover(); rec != nil {
 			logrus.Errorf("[Review] MR %d panic: %v", iid, rec)
-			r.wsHub.BroadcastReviewError(r.pid(), iid, fmt.Sprintf("review failed: %v", rec))
+			err = fmt.Errorf("review failed: %v", rec)
+			r.wsHub.BroadcastReviewError(r.pid(), iid, err.Error())
 		}
 	}()
 
 	if len(diffs) == 0 {
-		r.wsHub.BroadcastReview(r.pid(), iid, &ai.CodeReview{Summary: i18n.T(r.config.Lang(), "review.noFiles"), Score: 0})
-		return
+		review := &ai.CodeReview{Summary: i18n.T(r.config.Lang(), "review.noFiles"), Score: 0}
+		r.wsHub.BroadcastReview(r.pid(), iid, review)
+		return review, nil
 	}
 
 	refs, err := r.gitlabService.GetDiffRefs(iid)
 	if err != nil {
 		logrus.Errorf("[Review] MR %d: %v", iid, err)
 		r.wsHub.BroadcastReviewError(r.pid(), iid, err.Error())
-		return
+		return nil, err
 	}
 
 	// 1. Task context from Jira (used by both engines)
@@ -372,7 +386,7 @@ func (r *ReviewService) runReview(mr *MergeRequest, diffs []Diff, allDiffs []Dif
 		if err != nil {
 			logrus.Errorf("[Review] MR %d: %v", iid, err)
 			r.wsHub.BroadcastReviewError(r.pid(), iid, err.Error())
-			return
+			return nil, err
 		}
 		for i, res := range results {
 			r.wsHub.BroadcastReviewPart(r.pid(), iid, res.diff.NewPath, i, total, res.review)
@@ -464,6 +478,7 @@ func (r *ReviewService) runReview(mr *MergeRequest, diffs []Diff, allDiffs []Dif
 	r.saveReview(mr, aggregated, issues)
 	r.wsHub.BroadcastReview(r.pid(), iid, aggregated)
 	logrus.Infof("[Review] MR %d review completed (%d files)", iid, total)
+	return aggregated, nil
 }
 
 // applyScope keeps only findings about code changed by this MR:

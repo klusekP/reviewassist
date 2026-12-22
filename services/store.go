@@ -53,6 +53,21 @@ CREATE TABLE IF NOT EXISTS reviews (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reviews_mr ON reviews (project_id, iid, id);
+CREATE TABLE IF NOT EXISTS dev_tasks (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	issue_key  TEXT NOT NULL UNIQUE,
+	status     TEXT NOT NULL,
+	data       TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dev_events (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	task_id    INTEGER NOT NULL REFERENCES dev_tasks (id) ON DELETE CASCADE,
+	kind       TEXT NOT NULL,
+	text       TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dev_events_task ON dev_events (task_id, id);
 `
 
 // DBPath returns the database location (DB_PATH, default data/codereview.db).

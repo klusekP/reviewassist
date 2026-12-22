@@ -10,6 +10,7 @@ draft review that you check and submit yourself.
 |---|---|
 | [Getting started](getting-started.md) | Requirements, installation (local and Docker), first run, first review |
 | [Web interface](user-guide.md) | Every screen of the panel: sidebar, dashboard, MR list, MR details, settings |
+| [Jira tasks](jira-tasks.md) | Agent implementing your Jira tasks, with approvals before coding and before the MR |
 | [How a review works](how-reviews-work.md) | Review flow, engines, scope rules, verdicts, severities, re-reviews, publishing to GitLab |
 | [Integrations](integrations.md) | GitLab token, Jira (Cloud and Server), AI providers (OpenAI, Claude, Kimi, Ollama, MLX, OpenCode), Claude Code agent |
 | [Configuration reference](configuration.md) | Every setting with its default value, and how `.env`, the UI and the database interact |
