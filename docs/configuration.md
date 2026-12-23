@@ -55,6 +55,27 @@ Start from [`env.example`](../env.example).
 Patterns in `REVIEW_IGNORE` match the file name (`*.lock`) or the full path (`config/*.yml`).
 `dir/*` matches the directory at any depth (`vendor/*` matches `app/vendor/x.php`).
 
+## Jira tasks
+
+See [Jira tasks](jira-tasks.md). The agent also uses the settings of the next section.
+
+| Variable | Default | Description |
+|---|---|---|
+| `DEV_ENABLED` | `true` | Fetch tasks from Jira periodically |
+| `DEV_AUTO_ANALYZE` | `true` | Analyse new tasks (read only) without a click |
+| `DEV_JIRA_STATUS` | `In Progress` | Default status filter of the list; only tasks in this status are analysed automatically |
+| `DEV_AUTO_REVIEW` | `true` | Run the regular AI code review of the MR after every approved push |
+| `DEV_MOVE_JIRA` | `true` | Move the Jira task when the CI/CD pipeline of its MR passes |
+| `DEV_JIRA_REVIEW_STATUS` | `Codereview` | Target status (case, spaces and dashes are ignored) |
+| `DEV_JQL` | `assignee = currentUser() AND statusCategory = "In Progress"` | Which tasks to fetch |
+| `DEV_POLL_MIN` | `5` | How often Jira is checked, minutes |
+| `DEV_COMMANDS` | – | Comma separated command prefixes the agent may run while writing code, e.g. `go test, npm test` |
+| `DEV_BASE_BRANCH` | `develop` | Branch every task starts from and its MR targets |
+| `DEV_BRANCH_PREFIX` | `feature/` | Prefix of the task branch, e.g. `feature/KM-123` |
+| `DEV_MAX_TURNS` | `200` | Max. agent steps when writing code |
+| `DEV_TIMEOUT_MIN` | `60` | Time limit for writing code, minutes |
+| `DEV_CONCURRENCY` | `3` | Tasks processed in parallel |
+
 ## Claude Code agent
 
 | Variable | Default | Description |

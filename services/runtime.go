@@ -169,7 +169,7 @@ func (r *ReviewService) ListReviews(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"reviews": recs})
+	c.JSON(http.StatusOK, gin.H{"reviews": recs, "running": r.allRunning()})
 }
 
 // AllReviews returns every stored review, newest first (?project_id=, ?limit=).

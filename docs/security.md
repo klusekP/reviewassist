@@ -51,6 +51,22 @@ agent (prompt injection). The `claude-code` engine limits what the agent can do:
 Even so, a manipulated review could contain misleading findings. That is one reason the default
 publishing mode is `draft`: a human checks every comment before it is visible to others.
 
+## The developing agent
+
+[Jira tasks](jira-tasks.md) use an agent that writes code. Jira texts are untrusted too, so:
+
+- analysis is read-only; editing is possible only after your approval and only inside the task's
+  local copy of the repository,
+- shell commands are limited to reading git, simple file operations in that directory, and
+  `DEV_COMMANDS`. Commands you add there (tests, builds) execute code from the repository **with your
+  user account and are not sandboxed**, so they could read any of your files,
+- Claude Code settings, hooks and MCP servers of yours and of the repository are not loaded,
+- the tokens listed above are removed from its environment,
+- commit, push and the merge request are made by the application after your second approval, without
+  running git hooks,
+- the `/api/v1/dev` endpoints reject requests from other websites. They have no login, like the rest
+  of the API: anyone who can reach the port can approve tasks.
+
 ## AI output
 
 AI reviews can miss real problems and report false ones. Treat them as a second pair of eyes, not as

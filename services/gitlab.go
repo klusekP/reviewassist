@@ -238,6 +238,64 @@ func (g *GitLabService) fillMyReviewState(mrs []MergeRequest) {
 	wg.Wait()
 }
 
+// GitLabUser is the token owner, used as the author of commits made by the app.
+type GitLabUser struct {
+	ID    int
+	Name  string
+	Email string
+}
+
+func (g *GitLabService) Me() (*GitLabUser, error) {
+	u, _, err := g.client.Users.CurrentUser()
+	if err != nil {
+		return nil, err
+	}
+	me := &GitLabUser{ID: u.ID, Name: u.Name, Email: u.Email}
+	if me.Email == "" {
+		me.Email = u.PublicEmail
+	}
+	if me.Name == "" {
+		me.Name = u.Username
+	}
+	return me, nil
+}
+
+type NewMergeRequest struct {
+	Title, Description         string
+	SourceBranch, TargetBranch string
+	AssigneeID                 int
+}
+
+// EnsureMergeRequest opens a merge request, or returns the open one that already exists for the
+// same branches (so publishing can be retried safely).
+func (g *GitLabService) EnsureMergeRequest(in NewMergeRequest) (*MergeRequest, error) {
+	state := "opened"
+	existing, _, err := g.client.MergeRequests.ListProjectMergeRequests(g.projectID, &gitlab.ListProjectMergeRequestsOptions{
+		State: &state, SourceBranch: &in.SourceBranch, TargetBranch: &in.TargetBranch,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("error fetching merge requests: %v", err)
+	}
+	if len(existing) > 0 {
+		mr := toMergeRequest(existing[0])
+		return &mr, nil
+	}
+	opts := &gitlab.CreateMergeRequestOptions{
+		Title: &in.Title, Description: &in.Description,
+		SourceBranch: &in.SourceBranch, TargetBranch: &in.TargetBranch,
+		RemoveSourceBranch: gitlab.Bool(true),
+	}
+	if in.AssigneeID != 0 {
+		opts.AssigneeID = &in.AssigneeID
+	}
+	created, _, err := g.client.MergeRequests.CreateMergeRequest(g.projectID, opts)
+	if err != nil {
+		return nil, fmt.Errorf("error creating merge request: %v", err)
+	}
+	mr := toMergeRequest(created)
+	return &mr, nil
+}
+
 func containsInt(xs []int, v int) bool {
 	for _, x := range xs {
 		if x == v {
@@ -433,6 +491,13 @@ func (g *GitLabService) GetProjects(refresh bool) ([]Project, error) {
 	g.projects.items = projects
 	g.projects.fetched = time.Now()
 	return projects, nil
+}
+
+// expireProjects makes the next GetProjects read the list from GitLab.
+func (g *GitLabService) expireProjects() {
+	g.projects.mu.Lock()
+	defer g.projects.mu.Unlock()
+	g.projects.fetched = time.Time{}
 }
 
 // countOpenMRs fills OpenMRs. Projects in groups are counted from one paginated group-level

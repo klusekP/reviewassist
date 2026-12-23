@@ -52,9 +52,44 @@ func (m *RepoManager) git(ctx context.Context, withAuth bool, args ...string) (s
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git %s: %v: %s", gitSubcommand(args), err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// gitSubcommand returns the command name for error messages, skipping global options.
+func gitSubcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-C", "-c", "--git-dir":
+			i++
+		default:
+			return args[i]
+		}
+	}
+	return ""
+}
+
+// ensureClone creates the bare clone on first use. The caller must hold m.mu.
+func (m *RepoManager) ensureClone(ctx context.Context) error {
+	if err := os.MkdirAll(m.baseDir, 0o755); err != nil {
+		return err
+	}
+	if m.cloneURL == "" {
+		url, err := m.gitlab.GetCloneURL()
+		if err != nil {
+			return err
+		}
+		m.cloneURL = url
+	}
+	bare := m.bareDir()
+	if _, err := os.Stat(filepath.Join(bare, "HEAD")); os.IsNotExist(err) {
+		logrus.Infof("[Repo] Cloning %s into %s (first run, may take a while)", m.cloneURL, bare)
+		if _, err := m.git(ctx, true, "clone", "--bare", "--no-tags", m.cloneURL, bare); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PrepareWorktree clones (first time) or fetches the project, fetches the MR source branch and
@@ -64,25 +99,10 @@ func (m *RepoManager) PrepareWorktree(ctx context.Context, mr *MergeRequest, ref
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if err := os.MkdirAll(m.baseDir, 0o755); err != nil {
+	if err := m.ensureClone(ctx); err != nil {
 		return "", nil, err
 	}
 	bare := m.bareDir()
-
-	if m.cloneURL == "" {
-		url, err := m.gitlab.GetCloneURL()
-		if err != nil {
-			return "", nil, err
-		}
-		m.cloneURL = url
-	}
-
-	if _, err := os.Stat(filepath.Join(bare, "HEAD")); os.IsNotExist(err) {
-		logrus.Infof("[Repo] Cloning %s into %s (first run, may take a while)", m.cloneURL, bare)
-		if _, err := m.git(ctx, true, "clone", "--bare", "--no-tags", m.cloneURL, bare); err != nil {
-			return "", nil, err
-		}
-	}
 
 	// Source branch by name (as requested), target branch for the diff base,
 	// and the MR ref as a fallback for MRs from forks.

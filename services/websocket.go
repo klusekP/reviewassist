@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -20,6 +21,9 @@ const (
 	MessageTypeReview     = "review"
 	MessageTypeReviewPart = "review_part"
 	MessageTypeError      = "review_error"
+	MessageTypeDevTask    = "dev_task"
+	MessageTypeStarted    = "review_started"
+	MessageTypeMRChanged  = "mr_changed"
 )
 
 type WSMessage struct {
@@ -32,6 +36,10 @@ type WSMessage struct {
 	TotalFiles int         `json:"total_files,omitempty"`
 	Error      string      `json:"error,omitempty"`
 	Message    string      `json:"message,omitempty"`
+	TaskID     int64       `json:"task_id,omitempty"`
+	Status     string      `json:"status,omitempty"`
+
+	Progress *ReviewProgress `json:"progress,omitempty"`
 }
 
 type WSHub struct {
@@ -69,14 +77,17 @@ func (h *WSHub) Run() {
 			h.mu.Unlock()
 
 		case message := <-h.broadcast:
-			h.mu.RLock()
+			// drop broken clients here: sending to h.unregister from this goroutine would deadlock
+			h.mu.Lock()
 			for client := range h.clients {
+				_ = client.SetWriteDeadline(time.Now().Add(5 * time.Second))
 				if err := client.WriteMessage(websocket.TextMessage, message); err != nil {
 					logrus.Warnf("[WS] Write error: %v", err)
-					h.unregister <- client
+					delete(h.clients, client)
+					client.Close()
 				}
 			}
-			h.mu.RUnlock()
+			h.mu.Unlock()
 		}
 	}
 }
@@ -109,6 +120,34 @@ func (h *WSHub) BroadcastReview(projectID, mrID int, review interface{}) {
 	}
 	h.broadcast <- data
 	logrus.Infof("[WS] Broadcast review for MR %d to %d clients", mrID, len(h.clients))
+}
+
+// BroadcastReviewStarted lets every open panel show a review it did not start itself.
+func (h *WSHub) BroadcastReviewStarted(p ReviewProgress) {
+	h.notify(WSMessage{Type: MessageTypeStarted, ProjectID: p.ProjectID, MrID: p.IID, Progress: &p})
+}
+
+// BroadcastMRChanged tells the panel that the app created a merge request or pushed to it.
+func (h *WSHub) BroadcastMRChanged(projectID, mrID int) {
+	h.notify(WSMessage{Type: MessageTypeMRChanged, ProjectID: projectID, MrID: mrID})
+}
+
+// BroadcastDevTask tells the panel that a development task changed; the panel then fetches the
+// details over HTTP.
+func (h *WSHub) BroadcastDevTask(taskID int64, status string) {
+	h.notify(WSMessage{Type: MessageTypeDevTask, TaskID: taskID, Status: status})
+}
+
+// notify never blocks: a lost notification only delays the refresh of the panel.
+func (h *WSHub) notify(msg WSMessage) {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	select {
+	case h.broadcast <- data:
+	default:
+	}
 }
 
 func (h *WSHub) HandleWS(c *gin.Context) {

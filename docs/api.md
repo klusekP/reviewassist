@@ -117,6 +117,25 @@ POST /api/v1/settings/test/{gitlab|jira|claude}
 ```
 `{"ok": true, "message": "Logged in as …"}` – checks the saved settings.
 
+## Jira tasks
+
+Requests with an `Origin` header of another site get `403`. Actions return `{"task": {...}}`, or `409`
+when they are not possible in the current status.
+
+```http
+GET  /api/v1/dev/tasks                      # all tasks and the state of the Jira sync
+POST /api/v1/dev/sync                       # fetch from Jira now
+GET  /api/v1/dev/tasks/{id}[?after=eventId] # {"task": {...}, "events": [...]}
+GET  /api/v1/dev/tasks/{id}/comments        # current Jira comments: {"comments": [{"author", "body", "unread", "after_work", ...}]}
+GET  /api/v1/dev/tasks/{id}/diff            # {"diffs": [...]} in status review
+POST /api/v1/dev/tasks/{id}/analyze         # {"project_id", "target_branch", "prompt", "answers": {"q1": "…"}, "fresh"}
+POST /api/v1/dev/tasks/{id}/approve         # same body; starts writing code
+POST /api/v1/dev/tasks/{id}/revise          # {"feedback"}
+POST /api/v1/dev/tasks/{id}/publish         # {"branch", "commit_message", "mr_title", "mr_description", "draft", "how_to_test"}
+POST /api/v1/dev/tasks/{id}/how-to-test     # {"text"}; repeats a failed Jira comment
+POST /api/v1/dev/tasks/{id}/stop|finish|check-review|fix|skip-fixes|dismiss|reopen
+```
+
 ## WebSocket
 
 ```
@@ -127,6 +146,9 @@ The panel listens for review events:
 
 | `type` | Fields | Meaning |
 |---|---|---|
+| `review_started` | `project_id`, `mr_id`, `progress` | Review started, from the panel or after an approved push |
+| `mr_changed` | `project_id`, `mr_id` | The app created the MR or pushed new commits to it |
 | `review_part` | `project_id`, `mr_id`, `file`, `file_index`, `total_files`, `review` | One file reviewed (`llm` engine) |
 | `review` | `project_id`, `mr_id`, `review` | Review finished |
 | `review_error` | `project_id`, `mr_id`, `error` | Review failed |
+| `dev_task` | `task_id`, `status` | A Jira task or its log changed (`status` is empty for log entries) |

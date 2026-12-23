@@ -6,6 +6,8 @@ const LS_THEME = 'codereview_theme';
 const LS_EXPANDED = 'codereview_expanded';
 const LS_LANG = 'codereview_lang';
 
+const REFRESH_MS = 2 * 60 * 1000; // background refresh of the project and MR lists
+
 const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 
 // labels: i18n keys verdict.<id>.label / verdict.<id>.short
@@ -53,7 +55,8 @@ function app() {
   // Jira keys waiting to be fetched (batched; kept outside Alpine's reactive state)
   const jiraPending = new Set();
   let jiraTimer = null;
-  return {
+  // descriptors keep the getters of the module lazy
+  return Object.defineProperties({
     // ---------- state ----------
     config: {},
     lang: 'pl',
@@ -87,7 +90,9 @@ function app() {
     search: '',
     showAllProjects: false,
     toasts: [],
+    confirmBox: { title: '', text: '', action: '', danger: false },
     now: Date.now(),
+    refreshedAt: 0,        // last refresh of the lists; 0 until the first load is finished
     ws: null,
     wsConnected: false,
 
@@ -108,11 +113,17 @@ function app() {
       this.connectWS();
       try { this.config = await this.api('/api/v1/config'); } catch (e) { this.toast(this.t('toast.noConfig'), e.message, 'red'); }
       if (!readJSON(LS_LANG, null)) { this.lang = normalizeLang(this.config.ui_language) || this.lang; this.applyLang(); }
+      this.loadDevList();
       await this.loadReviews();
       await this.migrateLocalReviews();
       await this.loadProjects();
       this.applyRoute();
       for (const pid of Object.keys(this.expanded)) if (this.expanded[pid]) this.ensureList(+pid, 'opened');
+      // changes made outside the app, e.g. MRs of other people
+      this.refreshedAt = Date.now();
+      const poll = () => { if (!document.hidden && Date.now() - this.refreshedAt >= REFRESH_MS) this.refreshLists(); };
+      setInterval(poll, 10000);
+      document.addEventListener('visibilitychange', poll);
     },
 
     async api(url, opts = {}) {
@@ -157,7 +168,7 @@ function app() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       try {
         this.ws = new WebSocket(`${proto}//${location.host}/api/v1/ws`);
-        this.ws.onopen = () => { this.wsConnected = true; };
+        this.ws.onopen = () => { this.wsConnected = true; if (this.refreshedAt) { this.refreshDev(); this.loadReviews(); this.refreshLists(); } };
         this.ws.onmessage = e => this.onWS(e);
         this.ws.onclose = () => { this.wsConnected = false; setTimeout(() => this.connectWS(), 4000); };
       } catch { setTimeout(() => this.connectWS(), 4000); }
@@ -166,9 +177,18 @@ function app() {
     onWS(e) {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
+      if (msg.type === 'dev_task') { this.onDevMessage(msg); return; }
       const pid = msg.project_id || this.config.default_project_id;
       const key = `${pid}/${msg.mr_id}`;
-      if (msg.type === 'review_part') {
+      if (msg.type === 'mr_changed') {
+        this.expanded[pid] = true;
+        writeJSON(LS_EXPANDED, this.expanded);
+        this.refreshMR(pid, msg.mr_id);
+      } else if (msg.type === 'review_started') {
+        this.running[key] = { ...this.running[key], ...msg.progress, local: false };
+        delete this.errors[key];
+        if (this.findMR(pid, msg.mr_id)?.sha !== msg.progress.sha) this.refreshMR(pid, msg.mr_id);
+      } else if (msg.type === 'review_part') {
         const r = this.running[key] || (this.running[key] = { done: 0, total: msg.total_files, started_at: new Date().toISOString() });
         r.done = Math.min((r.done || 0) + 1, msg.total_files || r.total || 1);
         r.total = msg.total_files || r.total;
@@ -204,28 +224,43 @@ function app() {
 
     project(pid) { return this.projects.find(p => p.id === +pid); },
 
+    async refreshLists() {
+      this.refreshedAt = Date.now();
+      await this.loadProjects();
+      for (const pid of Object.keys(this.expanded)) if (this.expanded[pid]) this.ensureList(+pid, 'opened', true, false);
+    },
+    refreshMR(pid, iid) {
+      this.ensureList(+pid, 'opened', true);
+      if (this.detail?.pid === +pid && this.detail?.iid === +iid) this.loadDetail(+pid, +iid);
+    },
+
     listKey(pid, state) { return `${pid}:${state}`; },
     list(pid, state = 'opened') { return this.lists[this.listKey(pid, state)] || { items: [], loading: false, error: '' }; },
 
-    async ensureList(pid, state = 'opened', force = false) {
+    async ensureList(pid, state = 'opened', force = false, withJira = force) {
       const key = this.listKey(pid, state);
       const cur = this.lists[key];
-      if (cur && (cur.loading || (cur.loaded && !force))) return;
-      this.lists[key] = { items: cur?.items || [], loading: true, error: '', loaded: cur?.loaded };
+      if (cur?.loading) { cur.again ||= force; return; } // the response on its way may be older than the change
+      if (cur?.loaded && !force) return;
+      this.lists[key] = { items: cur?.items || [], loading: true, error: '', loaded: cur?.loaded, again: false };
+      let again = false;
       try {
         const data = await this.api(`/api/v1/projects/${pid}/merge-requests?state=${state}`);
+        again = this.lists[key]?.again;
         this.lists[key] = { items: data.merge_requests || [], loading: false, error: '', loaded: true };
-        if (force && this.config.jira_enabled) this.loadJiraStatuses(this.lists[key].items.flatMap(m => this.mrJiraKeys(pid, m, true)), true);
+        if (withJira && this.config.jira_enabled) this.loadJiraStatuses(this.lists[key].items.flatMap(m => this.mrJiraKeys(pid, m, true)), true);
         // server is the source of truth for running reviews
-        for (const k of Object.keys(this.running)) if (k.startsWith(`${pid}/`) && !(data.running || {})[k.split('/')[1]]) delete this.running[k];
+        for (const k of Object.keys(this.running)) if (k.startsWith(`${pid}/`) && !this.running[k].local && !(data.running || {})[k.split('/')[1]]) delete this.running[k];
         for (const [iid, p] of Object.entries(data.running || {})) this.running[`${pid}/${iid}`] = { ...this.running[`${pid}/${iid}`], ...p };
         if (state === 'opened') {
           const proj = this.project(pid);
           if (proj) proj.open_mrs = data.count;
         }
       } catch (e) {
+        again = this.lists[key]?.again;
         this.lists[key] = { items: cur?.items || [], loading: false, error: e.message, loaded: false };
       }
+      if (again) await this.ensureList(pid, state, true);
     },
 
     async loadDetail(pid, iid) {
@@ -260,10 +295,10 @@ function app() {
       delete this.errors[key];
       try {
         const data = await this.api(`/api/v1/projects/${pid}/merge-requests/${iid}/review`, { method: 'POST' });
-        Object.assign(this.running[key] || {}, { total: data.total_files, engine: data.engine });
+        Object.assign(this.running[key] || {}, { total: data.total_files, engine: data.engine, local: false });
         this.toast(this.t('toast.reviewStarted', { iid }), this.t('toast.reviewStartedText', { engine: data.engine === 'claude-code' ? this.t('toast.agent') : 'LLM', files: this.tn('common.files', data.total_files) }), 'purple');
       } catch (e) {
-        if (e.status === 409) { this.toast(this.t('toast.alreadyRunning'), this.t('toast.alreadyRunningText', { iid }), 'yellow'); return; }
+        if (e.status === 409) { if (this.running[key]) this.running[key].local = false; this.toast(this.t('toast.alreadyRunning'), this.t('toast.alreadyRunningText', { iid }), 'yellow'); return; }
         delete this.running[key];
         this.toast(this.t('toast.startFailed'), e.message, 'red', 8000);
       }
@@ -271,7 +306,7 @@ function app() {
 
     // ---------- reviews (SQLite on the server) ----------
     fromRecord(rec) {
-      return { ...(rec.review || {}), id: rec.id, timestamp: rec.created_at, sha: rec.sha, title: rec.title, engine: rec.engine, pid: rec.project_id, iid: rec.iid, jira_keys: rec.jira_keys || [] };
+      return { ...(rec.review || {}), id: rec.id, timestamp: rec.created_at, sha: rec.sha, title: rec.title, engine: rec.engine, pid: rec.project_id, iid: rec.iid, run: rec.run, jira_keys: rec.jira_keys || [] };
     },
     async loadReviews() {
       try {
@@ -279,6 +314,9 @@ function app() {
         const map = {};
         for (const rec of data.reviews || []) map[`${rec.project_id}/${rec.iid}`] = this.fromRecord(rec);
         this.reviews = map;
+        const running = Object.fromEntries((data.running || []).map(p => [`${p.project_id}/${p.iid}`, p]));
+        for (const [k, r] of Object.entries(this.running)) if (r.local && !running[k]) running[k] = r; // being started now
+        this.running = running;
       } catch (e) {
         this.toast(this.t('toast.loadReviewsFailed'), e.message, 'red');
       }
@@ -395,8 +433,11 @@ function app() {
     /** Keep a just-finished review in memory (the server has already stored it). */
     rememberReview(pid, iid, review, meta = {}) {
       const mr = this.findMR(pid, iid);
+      const prev = this.review(pid, iid);
       this.reviews[`${pid}/${iid}`] = {
         ...review,
+        run: (prev?.run || 0) + 1,
+        jira_keys: prev?.jira_keys || [],
         timestamp: new Date().toISOString(),
         sha: meta.sha || mr?.sha || '',
         title: mr?.title || meta.title || `!${iid}`,
@@ -405,7 +446,7 @@ function app() {
       };
     },
     async clearReview(pid, iid) {
-      if (!confirm(this.t('confirm.clearReview', { iid }))) return;
+      if (!await this.ask({ title: this.t('confirm.clearReviewTitle', { iid }), text: this.t('confirm.clearReview'), action: this.t('confirm.clearReviewAction'), danger: true })) return;
       try {
         await this.api(`/api/v1/projects/${pid}/merge-requests/${iid}/reviews`, { method: 'DELETE' });
         delete this.reviews[`${pid}/${iid}`];
@@ -450,7 +491,7 @@ function app() {
     /** AI review status of an MR, shown as a pill/dot. */
     status(pid, mr) {
       const key = `${pid}/${mr.iid}`;
-      if (this.running[key]) return { label: this.t('status.running'), dot: 'purple pulse' };
+      if (this.running[key]) return { label: this.t(this.reviews[key] ? 'status.rerunning' : 'status.running'), dot: 'purple pulse' };
       if (this.errors[key]) return { label: this.t('status.error'), dot: 'red' };
       const r = this.reviews[key];
       if (!r) return { label: this.t('status.none'), dot: '' };
@@ -487,6 +528,10 @@ function app() {
       } else if (parts[0] === 'history') {
         this.route = { view: 'history', pid: null, iid: null, tab: '' };
         if (!this.allHistory.loaded && !this.allHistory.loading) this.loadAllHistory();
+      } else if (parts[0] === 'dev') {
+        this.route = { view: 'dev', id: parts[1] ? +parts[1] : null, pid: null, iid: null, tab: '' };
+        if (this.route.id) this.openDevTask(this.route.id);
+        else this.loadDevList();
       } else if (parts[0] === 'settings') {
         this.route = { view: 'settings', pid: null, iid: null, tab: parts[1] || '' };
         if (!this.settings.items.length) this.loadSettings();
@@ -637,11 +682,13 @@ function app() {
     /** Unified diff of one file with AI comments inline under the commented lines. */
     diffHTML(fi) {
       const f = this.detail?.files[fi];
-      if (!f) return '';
+      return f ? this.renderDiff(f, fi, this.fileIssues(f.new_path)) : '';
+    },
+    renderDiff(f, fi, issues = []) {
       if (!f.rows.length) return `<div class="diff-empty">${escapeHtml(this.t(f.deleted_file ? 'mr.fileDeleted' : 'mr.noTextChanges'))}</div>`;
       const byLine = {};
       const shown = new Set();
-      for (const i of this.fileIssues(f.new_path)) {
+      for (const i of issues) {
         const n = parseInt(i.line, 10);
         if (n > 0) (byLine[n] ||= []).push(i);
       }
@@ -739,6 +786,7 @@ function app() {
         if (changed.includes('UI_LANGUAGE')) this.setLang(this.config.ui_language, false); // new default replaces the browser choice
         if (data.restart_required?.length) this.toast(this.t('toast.savedRestart'), this.t('toast.savedRestartText', { keys: data.restart_required.join(', ') }), 'yellow', 9000);
         else this.toast(this.t('toast.saved'), this.t('toast.savedText', { n: changed.length }), 'green');
+        if (changed.some(k => /^(DEV|JIRA)_/.test(k))) this.loadDevList();
         if (changed.some(k => k.startsWith('GITLAB_'))) { this.lists = {}; await this.loadProjects(true); }
       } catch (e) {
         this.toast(this.t('toast.saveFailed'), e.message, 'red', 9000);
@@ -759,10 +807,21 @@ function app() {
     scrollToGroup(gid) { document.getElementById('sg-' + gid)?.scrollIntoView({ block: 'start', behavior: 'smooth' }); },
 
     // ---------- toasts ----------
+    /** In-app replacement of confirm(): resolves to true only when the user presses the action button. */
+    async ask(box) {
+      this.confirmBox = { danger: false, ...box };
+      await this.$nextTick(); // the texts and the focused button have to be in place first
+      const el = this.$refs.confirm;
+      if (el.open) return false;
+      el.returnValue = ''; // Esc keeps the previous value
+      el.showModal();
+      return new Promise(resolve => { this._confirmDone = resolve; });
+    },
+    answerConfirm(ok) { this._confirmDone?.(ok); this._confirmDone = null; },
     toast(title, text, dot = 'green', ms = 5000) {
       const id = Math.random().toString(36).slice(2);
       this.toasts.push({ id, title, text, dot });
       setTimeout(() => { this.toasts = this.toasts.filter(t => t.id !== id); }, ms);
     },
-  };
+  }, Object.getOwnPropertyDescriptors(devModule()));
 }

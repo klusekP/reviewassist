@@ -5,8 +5,8 @@ import "maps"
 // catalog: language -> key -> message (fmt verbs for arguments).
 // English is the fallback, so every key must exist in EN.
 var catalog = map[string]map[string]string{
-	PL: merge(reviewPL, uiPL),
-	EN: merge(reviewEN, uiEN),
+	PL: merge(reviewPL, uiPL, devPL),
+	EN: merge(reviewEN, uiEN, devEN),
 	DE: reviewDE, // review output only; the UI falls back to English
 }
 

@@ -37,6 +37,7 @@ var settingGroups = []SettingGroup{
 	{ID: "gitlab", Test: "gitlab"},
 	{ID: "jira", Test: "jira"},
 	{ID: "review"},
+	{ID: "dev"},
 	{ID: "agent", Test: "claude"},
 	{ID: "llm"},
 	{ID: "limits"},
@@ -68,6 +69,22 @@ var settingDefs = []SettingDef{
 	{Key: "REVIEW_MIN_SEVERITY", Group: "review", Type: "select", Default: "low", Options: []string{"low", "medium", "high", "critical"}},
 	{Key: "REVIEW_MAX_FILES", Group: "review", Type: "int", Default: "30"},
 	{Key: "REVIEW_IGNORE", Group: "review", Type: "list", Placeholder: "*.lock, vendor/*, *.min.js"},
+
+	// Development of Jira tasks
+	{Key: "DEV_ENABLED", Group: "dev", Type: "bool", Default: "true"},
+	{Key: "DEV_AUTO_ANALYZE", Group: "dev", Type: "bool", Default: "true"},
+	{Key: "DEV_JIRA_STATUS", Group: "dev", Type: "string", Default: "In Progress"},
+	{Key: "DEV_AUTO_REVIEW", Group: "dev", Type: "bool", Default: "true"},
+	{Key: "DEV_MOVE_JIRA", Group: "dev", Type: "bool", Default: "true"},
+	{Key: "DEV_JIRA_REVIEW_STATUS", Group: "dev", Type: "string", Default: "Codereview"},
+	{Key: "DEV_JQL", Group: "dev", Type: "string", Default: defaultDevJQL},
+	{Key: "DEV_POLL_MIN", Group: "dev", Type: "int", Default: "5"},
+	{Key: "DEV_COMMANDS", Group: "dev", Type: "list", Placeholder: "go test, npm test, vendor/bin/phpunit"},
+	{Key: "DEV_BASE_BRANCH", Group: "dev", Type: "string", Default: "develop"},
+	{Key: "DEV_BRANCH_PREFIX", Group: "dev", Type: "string", Default: "feature/"},
+	{Key: "DEV_MAX_TURNS", Group: "dev", Type: "int", Default: "200"},
+	{Key: "DEV_TIMEOUT_MIN", Group: "dev", Type: "int", Default: "60"},
+	{Key: "DEV_CONCURRENCY", Group: "dev", Type: "int", Default: "3"},
 
 	// Agent
 	{Key: "CLAUDE_CODE_MODEL", Group: "agent", Type: "string", Placeholder: "opus, sonnet…"},
