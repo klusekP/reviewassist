@@ -991,7 +991,10 @@ func TestDevNewBranchAfterMerge(t *testing.T) {
 	sha := gitT(t, e.remote, "rev-parse", "develop")
 	e.taskMRs = `{"id":1,"iid":2,"project_id":7,"state":"merged","title":"SHOP-1","source_branch":"feature/SHOP-1","target_branch":"develop","sha":"` + sha + `"}`
 	must(t, e.Sync())
-	e.update(1, func(t *DevTask) error { t.Status, t.Plan, t.ProjectID, t.TargetBranch = DevReady, "p", 7, "develop"; return nil })
+	e.update(1, func(t *DevTask) error {
+		t.Status, t.Plan, t.ProjectID, t.TargetBranch = DevReady, "p", 7, "develop"
+		return nil
+	})
 	// the earlier work was not known when the plan was approved
 	must(t, e.Approve(1, &DevInput{ProjectID: 7}))
 	if task := e.wait(1, DevFailed); task.Error == "" || task.Earlier.MRState != "merged" {
