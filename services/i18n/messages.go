@@ -178,6 +178,7 @@ var uiPL = map[string]string{
 	"api.fetchDiff":         "Błąd pobierania zmian: %s",
 	"api.fetchProjects":     "Błąd pobierania projektów: %s",
 	"api.reviewRunning":     "Review tego merge requesta już trwa",
+	"api.reviewUnchanged":   "Ten commit ma już review",
 
 	"settings.err.int":     "%s: wymagana liczba całkowita ≥ 0",
 	"settings.err.bool":    "%s: wymagane true/false",
@@ -288,6 +289,7 @@ var uiEN = map[string]string{
 	"api.fetchDiff":         "Error fetching diff: %s",
 	"api.fetchProjects":     "Error fetching projects: %s",
 	"api.reviewRunning":     "Review of this merge request is already running",
+	"api.reviewUnchanged":   "This commit has already been reviewed",
 
 	"settings.err.int":     "%s: a whole number ≥ 0 is required",
 	"settings.err.bool":    "%s: true/false is required",

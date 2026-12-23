@@ -133,6 +133,7 @@ function app() {
       if (!res.ok) {
         const err = new Error(body?.error || `HTTP ${res.status}`);
         err.status = res.status;
+        err.code = body?.code;
         throw err;
       }
       return body;
@@ -287,17 +288,22 @@ function app() {
       }
     },
 
-    async startReview(pid, iid) {
+    async startReview(pid, iid, force = false) {
       const key = `${pid}/${iid}`;
       if (this.running[key]) return;
       const mr = this.detail?.mr?.iid === iid ? this.detail.mr : this.list(pid).items.find(m => m.iid === iid);
       this.running[key] = { done: 0, total: 0, started_at: new Date().toISOString(), engine: this.config.engine, title: mr?.title, sha: mr?.sha, local: true };
       delete this.errors[key];
       try {
-        const data = await this.api(`/api/v1/projects/${pid}/merge-requests/${iid}/review`, { method: 'POST' });
+        const data = await this.api(`/api/v1/projects/${pid}/merge-requests/${iid}/review${force ? '?force=1' : ''}`, { method: 'POST' });
         Object.assign(this.running[key] || {}, { total: data.total_files, engine: data.engine, local: false });
         this.toast(this.t('toast.reviewStarted', { iid }), this.t('toast.reviewStartedText', { engine: data.engine === 'claude-code' ? this.t('toast.agent') : 'LLM', files: this.tn('common.files', data.total_files) }), 'purple');
       } catch (e) {
+        if (e.code === 'unchanged') {
+          delete this.running[key];
+          if (await this.ask({ title: this.t('confirm.sameCommitTitle', { iid }), text: this.t('confirm.sameCommit'), action: this.t('confirm.sameCommitAction') })) return this.startReview(pid, iid, true);
+          return;
+        }
         if (e.status === 409) { if (this.running[key]) this.running[key].local = false; this.toast(this.t('toast.alreadyRunning'), this.t('toast.alreadyRunningText', { iid }), 'yellow'); return; }
         delete this.running[key];
         this.toast(this.t('toast.startFailed'), e.message, 'red', 8000);
@@ -429,6 +435,16 @@ function app() {
         this.pendingPick = null;
       }
       this.openMR(r.pid, r.iid);
+    },
+    /** Tokens and estimated cost of a review, e.g. "152k tokens · ~$0.45". */
+    usageText(u) {
+      if (!u) return '';
+      const total = u.input_tokens + u.cache_write_tokens + u.cache_read_tokens + u.output_tokens;
+      return this.t('mr.usage', { tokens: Math.round(total / 1000) + 'k', cost: u.cost_usd.toFixed(2) });
+    },
+    usageDetails(u) {
+      const k = n => (n / 1000).toFixed(1) + 'k';
+      return u ? this.t('mr.usageDetails', { input: k(u.input_tokens), write: k(u.cache_write_tokens), read: k(u.cache_read_tokens), output: k(u.output_tokens), turns: u.turns }) : '';
     },
     /** Keep a just-finished review in memory (the server has already stored it). */
     rememberReview(pid, iid, review, meta = {}) {

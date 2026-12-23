@@ -800,6 +800,7 @@
                             <span x-text="t('mr.reviewFrom', { date: fullDate(currentReview.timestamp) })"></span>
                             <span x-show="reqSummary(currentReview.requirements)" x-text="t('mr.requirements', { summary: reqSummary(currentReview.requirements) })"></span>
                             <span x-show="currentReview.engine" x-text="' · ' + currentReview.engine"></span>
+                            <span x-show="currentReview.usage" :title="usageDetails(currentReview.usage)" x-text="' · ' + usageText(currentReview.usage)"></span>
                             <span x-show="!viewingOldReview && status(detail.pid, detail.mr).outdated" class="del" x-text="t('mr.newCommitsSince')"></span>
                             <span x-show="viewingOldReview" class="del"><span x-text="t('mr.olderVersion')"></span><a href="#" @click.prevent="historyPick = null" style="text-decoration: underline" x-text="t('mr.showLatest')"></a></span>
                           </div>

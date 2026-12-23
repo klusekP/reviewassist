@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"codereviewAI/services/ai"
 	"codereviewAI/services/i18n"
 
 	"github.com/gin-gonic/gin"
@@ -32,7 +33,7 @@ answer() { say; printf '{"type":"result","subtype":"success","is_error":false,"t
 case "$*" in
 *'"score"'*)
   [ "$FAKE_MODE" = badreview ] && { echo broken >&2; exit 1; }
-  printf '{"type":"result","subtype":"success","is_error":false,"structured_output":{"summary":"ok","score":8,"verdict":"approve_with_comments","issues":[],"suggestions":[]}}\n';;
+  printf '{"type":"result","subtype":"success","is_error":false,"num_turns":4,"total_cost_usd":0.25,"usage":{"input_tokens":1,"cache_creation_input_tokens":20,"cache_read_input_tokens":300,"output_tokens":40},"structured_output":{"summary":"ok","score":8,"verdict":"approve_with_comments","issues":[],"suggestions":[]}}\n';;
 *'"certain"'*)
   case "$FAKE_MODE" in
   unsure) answer '{"project_id":0,"certain":false,"candidates":[7,999],"reason":"two match"}';;
@@ -826,8 +827,40 @@ func TestDevReviewsMergeRequestAfterPush(t *testing.T) {
 	if len(recs) != 1 || recs[0].SHA != task.PushedSHA {
 		t.Errorf("stored reviews = %d", len(recs))
 	}
+	var stored ai.CodeReview
+	if err := json.Unmarshal(recs[0].Review, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if want := (ai.Usage{InputTokens: 1, CacheWriteTokens: 20, CacheReadTokens: 300, OutputTokens: 40, Turns: 4, CostUSD: 0.25}); stored.Usage == nil || *stored.Usage != want {
+		t.Errorf("usage = %+v, want %+v", stored.Usage, want)
+	}
+
+	// a repeated review of the same commit has to be forced
+	router := gin.New()
+	router.POST("/:pid/:id", e.rt.Review().ReviewMergeRequest)
+	post := func(query string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/7/3"+query, nil))
+		return w
+	}
+	if w := post(""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"unchanged"`) {
+		t.Errorf("same commit: %d %s", w.Code, w.Body)
+	}
+	if w := post("?force=1"); w.Code != http.StatusAccepted {
+		t.Errorf("forced: %d %s", w.Code, w.Body)
+	}
+	for range 400 {
+		if len(e.rt.Review().allRunning()) == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if recs, _ = e.store.ReviewHistory(7, 3); len(recs) != 2 {
+		t.Errorf("reviews after a forced run = %d, want 2", len(recs))
+	}
+
 	e.startPendingReviews() // one push, one review
-	if recs, _ = e.store.ReviewHistory(7, 3); len(recs) != 1 {
+	if recs, _ = e.store.ReviewHistory(7, 3); len(recs) != 2 {
 		t.Errorf("reviewed again without a push")
 	}
 

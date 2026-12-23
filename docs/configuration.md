@@ -85,6 +85,7 @@ See [Jira tasks](jira-tasks.md). The agent also uses the settings of the next se
 | `REVIEW_AGENT_TIMEOUT_MIN` | `20` | Timeout of one review, minutes |
 | `CLAUDE_CODE_USE_API_KEY` | `false` | `false`: claude.ai login (subscription); `true`: `ANTHROPIC_API_KEY` |
 | `ANTHROPIC_API_KEY` | – | Needed only with `CLAUDE_CODE_USE_API_KEY=true` |
+| `CLAUDE_CODE_PROMPT_CACHE_TTL` | `5m` | Prompt cache lifetime of the agents, `5m` or `1h`. Writes cost 1.25x (`5m`) or 2x (`1h`) the input price; environment only |
 | `CLAUDE_CODE_BIN` | `claude` | Path to the Claude Code CLI |
 | `REVIEW_WORKDIR` | system cache dir | Repository clones and temporary worktrees |
 

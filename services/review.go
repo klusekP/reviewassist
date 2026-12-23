@@ -257,6 +257,10 @@ func (r *ReviewService) ReviewMergeRequest(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": i18n.Message(uiLang(c), err)})
 		return
 	}
+	if _, busy := r.runningFor(r.pid())[iid]; !busy && c.Query("force") == "" && r.alreadyReviewed(job.mr) {
+		c.JSON(http.StatusConflict, gin.H{"error": i18n.T(uiLang(c), "api.reviewUnchanged"), "code": "unchanged"})
+		return
+	}
 	if !r.startRunning(job.mr, len(job.files)) {
 		c.JSON(http.StatusConflict, gin.H{"error": i18n.T(uiLang(c), "api.reviewRunning")})
 		return
@@ -296,6 +300,17 @@ func (r *ReviewService) prepareReview(iid int) (*reviewJob, error) {
 		return nil, i18n.Errorf("api.fetchDiff", err.Error())
 	}
 	return &reviewJob{mr: mr, files: r.filterDiffs(iid, diffs), all: diffs}, nil
+}
+
+// alreadyReviewed tells whether the latest stored review is of the current commit and engine, so
+// that a repeated run would most likely only cost tokens.
+func (r *ReviewService) alreadyReviewed(mr *MergeRequest) bool {
+	recs, err := r.store.ReviewHistory(r.pid(), mr.IID)
+	if err != nil {
+		logrus.Warnf("[Review] MR %d: cannot read earlier reviews: %v", mr.IID, err)
+		return false
+	}
+	return len(recs) > 0 && mr.SHA != "" && recs[0].SHA == mr.SHA && recs[0].Engine == r.config.Engine
 }
 
 // GetConfig exposes non-secret settings for the UI.
@@ -465,6 +480,7 @@ func (r *ReviewService) runReview(job *reviewJob) (review *ai.CodeReview, err er
 		aggregated.SecuritySummary = taskReview.SecuritySummary
 		aggregated.QualitySummary = taskReview.QualitySummary
 		aggregated.Requirements = taskReview.Requirements
+		aggregated.Usage = taskReview.Usage
 		aggregated.Issues = append(aggregated.Issues, stillOpen...)
 		if rr != nil {
 			aggregated.Followup = rr.followup()

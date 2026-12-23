@@ -42,7 +42,8 @@ POST /api/v1/projects/{pid}/merge-requests/{iid}/review
 ```
 Starts a review in the background and returns `202 Accepted` immediately with `status: "started"`,
 `project_id`, `mr_id`, `mr_title`, `engine` and `total_files`.
-Returns `409 Conflict` when a review of this MR is already running. The result is delivered over the
+Returns `409 Conflict` when a review of this MR is already running, or, with `"code": "unchanged"`, when
+the latest stored review is of the same commit and engine; add `?force=1` to review it again. The result is delivered over the
 WebSocket and stored in the database.
 
 ```bash
@@ -67,6 +68,9 @@ GET    /api/v1/projects/{pid}/merge-requests/{iid}/reviews      # history, newes
 DELETE /api/v1/projects/{pid}/merge-requests/{iid}/reviews      # {"deleted": n}
 POST   /api/v1/reviews/import                                   # move results kept in the browser by old versions
 ```
+
+With the `claude-code` engine `review.usage` holds the tokens used (`input_tokens`, `cache_write_tokens`,
+`cache_read_tokens`, `output_tokens`), `turns` and `cost_usd` (an estimate at API list prices).
 
 A review record contains `id`, `project_id`, `iid`, `sha`, `title`, `verdict`, `score`, `engine`,
 `created_at` and `review`:

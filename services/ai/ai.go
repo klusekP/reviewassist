@@ -35,6 +35,18 @@ type CodeReview struct {
 	PreviousFindings []FindingStatus `json:"previous_findings,omitempty"`
 	// Re-review result attached by the app (output for the UI and history).
 	Followup *Followup `json:"followup,omitempty"`
+	// Tokens used by the review, attached by the app (claude-code engine only).
+	Usage *Usage `json:"usage,omitempty"`
+}
+
+// Usage is what one review consumed. Cache writes are usually the largest part of the cost.
+type Usage struct {
+	InputTokens      int     `json:"input_tokens"` // not cached
+	CacheWriteTokens int     `json:"cache_write_tokens"`
+	CacheReadTokens  int     `json:"cache_read_tokens"`
+	OutputTokens     int     `json:"output_tokens"`
+	Turns            int     `json:"turns"`
+	CostUSD          float64 `json:"cost_usd"` // estimate at API list prices, also on a subscription
 }
 
 // Statuses of a finding from a previous review.

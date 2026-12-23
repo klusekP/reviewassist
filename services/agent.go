@@ -73,11 +73,18 @@ const agentOutputSchema = `{
 }`
 
 // Read-only tools: the MR code is untrusted input, so the agent can look but not touch.
+var agentTools = []string{"Read", "Grep", "Glob", "Bash"}
 var agentAllowedTools = []string{
 	"Read", "Grep", "Glob",
 	"Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git blame:*)", "Bash(git status:*)",
 }
-var agentDisallowedTools = []string{"Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"}
+
+// On a subscription Claude Code writes its prompt cache for an hour, at 2x the input price. Agent
+// runs send requests seconds apart, so five minutes (1.25x) are enough.
+const (
+	agentCacheTTLEnv = "CLAUDE_CODE_PROMPT_CACHE_TTL"
+	agentCacheTTL    = "5m"
+)
 
 // Secrets of this app that the agent never needs.
 var agentHiddenEnv = []string{
@@ -94,6 +101,18 @@ type claudeResult struct {
 	NumTurns         int             `json:"num_turns"`
 	TotalCostUSD     float64         `json:"total_cost_usd"`
 	DurationMs       int             `json:"duration_ms"`
+	Usage            struct {
+		InputTokens      int `json:"input_tokens"`
+		CacheWriteTokens int `json:"cache_creation_input_tokens"`
+		CacheReadTokens  int `json:"cache_read_input_tokens"`
+		OutputTokens     int `json:"output_tokens"`
+	} `json:"usage"`
+}
+
+func (res *claudeResult) usage() *ai.Usage {
+	u := res.Usage
+	return &ai.Usage{InputTokens: u.InputTokens, CacheWriteTokens: u.CacheWriteTokens, CacheReadTokens: u.CacheReadTokens,
+		OutputTokens: u.OutputTokens, Turns: res.NumTurns, CostUSD: res.TotalCostUSD}
 }
 
 func (r *ReviewService) buildAgentPrompt(mr *MergeRequest, refs *DiffRefs, diffs []Diff, taskContext string, rr *reReview) string {
@@ -163,24 +182,34 @@ func agentEnv(useAPIKey bool) []string {
 			env = append(env, kv)
 		}
 	}
+	if os.Getenv(agentCacheTTLEnv) == "" {
+		env = append(env, agentCacheTTLEnv+"="+agentCacheTTL)
+	}
 	return env
 }
 
-// runClaude runs Claude Code headless in dir with read-only tools and returns its JSON result.
-func runClaude(ctx context.Context, cfg *ReviewConfig, dir, prompt string) (*claudeResult, error) {
+// reviewArgs are the arguments of a headless, read-only Claude Code review.
+func reviewArgs(cfg *ReviewConfig) []string {
 	args := []string{
 		"-p",
 		"--output-format", "json",
 		"--json-schema", agentOutputSchema,
 		"--max-turns", strconv.Itoa(cfg.AgentMaxTurns),
-		"--disallowedTools", strings.Join(agentDisallowedTools, ","),
+		// Settings, hooks and MCP servers of the user or of the reviewed branch are not loaded: hooks
+		// from an MR would run code here, and skills and MCP servers only add tokens to every request.
+		"--setting-sources", "", "--strict-mcp-config",
+		"--tools", strings.Join(agentTools, ","),
 		"--allowedTools", strings.Join(agentAllowedTools, ","),
 	}
 	if cfg.AgentModel != "" {
 		args = append(args, "--model", cfg.AgentModel)
 	}
+	return args
+}
 
-	cmd := exec.CommandContext(ctx, cfg.AgentBin, args...)
+// runClaude runs Claude Code headless in dir with read-only tools and returns its JSON result.
+func runClaude(ctx context.Context, cfg *ReviewConfig, dir, prompt string) (*claudeResult, error) {
+	cmd := exec.CommandContext(ctx, cfg.AgentBin, reviewArgs(cfg)...)
 	cmd.Dir = dir
 	cmd.Env = agentEnv(cfg.AgentUseAPIKey)
 	cmd.Stdin = strings.NewReader(prompt)
@@ -197,7 +226,9 @@ func runClaude(ctx context.Context, cfg *ReviewConfig, dir, prompt string) (*cla
 	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
 		return nil, fmt.Errorf("agent failed: %v; stderr: %s; stdout: %s", runErr, truncate(stderr.String(), 500, ""), truncate(stdout.String(), 500, ""))
 	}
-	logrus.Infof("[Agent] Finished in %s, %d turns, cost $%.2f", time.Since(start).Round(time.Second), res.NumTurns, res.TotalCostUSD)
+	logrus.Infof("[Agent] Finished in %s, %d turns, cost $%.2f (tokens: %d input, %d cache write, %d cache read, %d output)",
+		time.Since(start).Round(time.Second), res.NumTurns, res.TotalCostUSD,
+		res.Usage.InputTokens, res.Usage.CacheWriteTokens, res.Usage.CacheReadTokens, res.Usage.OutputTokens)
 	if res.IsError {
 		return nil, fmt.Errorf("agent error (%s): %s", res.Subtype, res.Result)
 	}
@@ -229,6 +260,7 @@ func (r *ReviewService) runAgentReview(mr *MergeRequest, refs *DiffRefs, diffs [
 		return nil, nil, err
 	}
 	results, taskReview := splitAgentReview(r.config.Lang(), review, diffs)
+	taskReview.Usage = res.usage()
 	return results, taskReview, nil
 }
 

@@ -45,6 +45,7 @@ agent (prompt injection). The `claude-code` engine limits what the agent can do:
 - GitLab and Jira tokens, `OPENAI_API_KEY`, `CLAUDE_API_KEY`, `KIMI_API_KEY`, `OPENCODE_API_KEY`
   and `MLX_API_KEY` are removed from its environment, and `ANTHROPIC_API_KEY` too unless
   `CLAUDE_CODE_USE_API_KEY=true`,
+- Claude Code settings, hooks and MCP servers of yours and of the reviewed branch are not loaded,
 - it works in a temporary worktree that is deleted after the review,
 - the application, not the agent, publishes the comments.
 
