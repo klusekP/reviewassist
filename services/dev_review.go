@@ -297,7 +297,7 @@ func (d *DevService) checkReview(ctx context.Context, t DevTask, from string) fu
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.AgentTimeoutMin)*time.Minute)
 	defer cancel()
-	issue, err := d.issueContext(rs, &t)
+	issue, err := d.readIssue(rs, &t)
 	if err != nil {
 		return fail(err)
 	}
@@ -308,7 +308,7 @@ func (d *DevService) checkReview(ctx context.Context, t DevTask, from string) fu
 	cost, err = d.withWorktree(ctx, rs, &t, func(*RepoManager) (float64, error) {
 		d.status(t.ID, "dev.ev.reviewAnalyze", len(threads))
 		return runDevAgent(ctx, cfg, devAgentRun{
-			dir: t.WorktreeDir, prompt: buildFixesPrompt(cfg.LanguageName(), issue, &t, threads), schema: devFixesSchema,
+			dir: t.WorktreeDir, prompt: buildFixesPrompt(cfg.LanguageName(), t.taskContext(rs.jira, issue), &t, threads), schema: devFixesSchema,
 			tools: []string{"Read", "Grep", "Glob", "Bash"}, commands: devGitReadCommands, maxTurns: cfg.AgentMaxTurns,
 		}, d.agentEvent(t.ID), &res)
 	})

@@ -18,6 +18,14 @@ permission to push branches), `git` and the `claude` CLI logged in. `REVIEW_ENGI
 | 5. MR | *MR created* | After the second approval the app commits, pushes the branch and opens the MR assigned to you. You can still send corrections, e.g. after a code review; they become another commit in the same MR |
 | 6. Done | *done* | **Mark as done** deletes the working directory of the task |
 
+### Default MR template
+
+The MR description in step 4 ends with the default template of the project: *Settings → Merge requests →
+Default description template*, or `.gitlab/merge_request_templates/Default.md` of the target branch when the
+setting is empty (templates inherited from a group are not read). You can edit it before approving. GitLab
+runs its quick actions (`/assign_reviewer @anna`, `/label ~api`) when the MR is created, and the app fills in
+variables such as `%{all_commits}`. With *Create as draft* selected, `/ready` is left out.
+
 The list shows tasks in the Jira status `DEV_JIRA_STATUS` (*In Progress*); the filter switches to other
 fetched statuses. Tasks the agent has already started stay visible regardless of the filter.
 The *active sprint* label marks tasks of a sprint that is running now.
@@ -30,8 +38,7 @@ Open the view with the `</>` button in the sidebar; the badge counts tasks waiti
   `feature/<KEY>` created from `develop`, so several tasks of one repository can run in parallel.
   A repository without `develop` reports an error; enter another base branch in the form.
 - One task is done in one repository. Attachments of the issue are not read, only their names.
-- The app never writes to Jira, never force-pushes, and refuses to push to a branch that already
-  has other commits.
+- The app never force-pushes, and refuses to push to a branch that has commits it does not know.
 - By default the agent cannot run tests. Add commands to `DEV_COMMANDS`, e.g.
   `go test, npm test`. They execute repository code with your user account.
 - When the agent is stopped, times out or the app restarts, changes made so far are kept for review.
@@ -41,6 +48,38 @@ Open the view with the `</>` button in the sidebar; the badge counts tasks waiti
 
 Settings: [Configuration reference](configuration.md#jira-tasks). Permissions of the agent:
 [Security](security.md#the-developing-agent).
+
+## Jira comments
+
+The agent reads the latest `JIRA_MAX_COMMENTS` comments on every run; where they disagree with the
+description, the newest decision wins. The task view lists them. *New* marks comments added or edited after
+the last run of the agent: run the analysis again so that the plan covers them.
+
+## Tasks that come back
+
+A finished task whose Jira status returns to `DEV_JIRA_STATUS` goes back to the open list, marked
+*reopened*. You can also use **Start over** on a finished task or **Back from tests** on one with an MR.
+Every analysis first looks in GitLab for branches and MRs (to the same target branch) with the task key,
+also those made by hand:
+
+| Found | What happens |
+|---|---|
+| Open MR | The agent continues on its branch; the new commit goes to that MR |
+| Branch without an MR, or its MR was closed | The agent continues on that branch; a new MR is opened |
+| Merged MR | New branch from the base branch, `feature/<KEY>` or `feature/<KEY>-2` when the name is taken |
+| Nothing | New branch `feature/<KEY>` |
+
+Select *Do not continue* to start a new branch anyway. Jira comments written after the last commit of the
+earlier work (usually test results) are pointed out to the agent, which plans only what is still wrong.
+An existing branch is not updated with the base branch; GitLab shows conflicts as usual.
+
+## How to test
+
+With the code the agent writes instructions for the tester. You see and edit them in step 4; after the MR
+is created the app adds them as a comment on the task from the account of the Jira token. Clear the field
+to add nothing. Later corrections of the same MR update that comment; a task that came back gets a new one.
+If Jira rejects the comment, the MR stays and you can send it again from the task. The token needs the
+*Add comments* and *Edit own comments* permissions.
 
 ## AI code review of the merge request
 
@@ -54,7 +93,7 @@ visible only to you; after you submit them, **Check review** turns them into a l
 
 After every push you approve, the app watches the pipelines of that commit (every 30 seconds). When they
 pass, a task in `DEV_JIRA_STATUS` is moved to `DEV_JIRA_REVIEW_STATUS`; this also works after **Mark as
-done**. This is the only thing the app changes in Jira.
+done**. Besides this the app only adds the [test instructions](#how-to-test) to Jira.
 
 - Failed, cancelled or waiting for a manual step: the task stays; the pipeline is still watched, so a
   successful retry moves it.

@@ -64,7 +64,7 @@ func (d *DevService) startAIReview(t *DevTask) {
 		d.finishAIReview(t, "", "", 0, nil)
 		return
 	}
-	if !rs.startRunning(t.MRIID, len(job.files)) {
+	if !rs.startRunning(job.mr, len(job.files)) {
 		return // an earlier review of this MR has to finish first
 	}
 	if !d.setAIReview(t, aiRunning, "", 0) {

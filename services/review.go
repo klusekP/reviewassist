@@ -50,6 +50,8 @@ type ReviewProgress struct {
 	Done      int    `json:"done"`
 	Total     int    `json:"total"`
 	Engine    string `json:"engine"`
+	Title     string `json:"title"`
+	SHA       string `json:"sha"`
 }
 
 func NewReviewService(gitlabService *GitLabService, aiService *AIService, wsHub *WSHub, store *Store, running *runningState) *ReviewService {
@@ -128,14 +130,14 @@ func (r *ReviewService) scoped(c *gin.Context, needIID bool) (*ReviewService, in
 
 func runningKey(pid, iid int) string { return fmt.Sprintf("%d/%d", pid, iid) }
 
-func (r *ReviewService) startRunning(iid, total int) bool {
+func (r *ReviewService) startRunning(mr *MergeRequest, total int) bool {
 	r.running.mu.Lock()
 	defer r.running.mu.Unlock()
-	key := runningKey(r.pid(), iid)
+	key := runningKey(r.pid(), mr.IID)
 	if _, busy := r.running.m[key]; busy {
 		return false
 	}
-	r.running.m[key] = &ReviewProgress{ProjectID: r.pid(), IID: iid, StartedAt: time.Now().UTC().Format(time.RFC3339), Total: total, Engine: r.config.Engine}
+	r.running.m[key] = &ReviewProgress{ProjectID: r.pid(), IID: mr.IID, StartedAt: time.Now().UTC().Format(time.RFC3339), Total: total, Engine: r.config.Engine, Title: mr.Title, SHA: mr.SHA}
 	return true
 }
 
@@ -161,6 +163,17 @@ func (r *ReviewService) runningFor(pid int) map[int]ReviewProgress {
 		if p.ProjectID == pid {
 			out[p.IID] = *p
 		}
+	}
+	return out
+}
+
+// allRunning returns the reviews in progress in all projects.
+func (r *ReviewService) allRunning() []ReviewProgress {
+	r.running.mu.Lock()
+	defer r.running.mu.Unlock()
+	out := []ReviewProgress{}
+	for _, p := range r.running.m {
+		out = append(out, *p)
 	}
 	return out
 }
@@ -244,7 +257,7 @@ func (r *ReviewService) ReviewMergeRequest(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": i18n.Message(uiLang(c), err)})
 		return
 	}
-	if !r.startRunning(iid, len(job.files)) {
+	if !r.startRunning(job.mr, len(job.files)) {
 		c.JSON(http.StatusConflict, gin.H{"error": i18n.T(uiLang(c), "api.reviewRunning")})
 		return
 	}
@@ -345,6 +358,10 @@ func (r *ReviewService) runReview(job *reviewJob) (review *ai.CodeReview, err er
 			r.wsHub.BroadcastReviewError(r.pid(), iid, err.Error())
 		}
 	}()
+
+	if p, ok := r.runningFor(r.pid())[iid]; ok {
+		r.wsHub.BroadcastReviewStarted(p)
+	}
 
 	if len(diffs) == 0 {
 		review := &ai.CodeReview{Summary: i18n.T(r.config.Lang(), "review.noFiles"), Score: 0}

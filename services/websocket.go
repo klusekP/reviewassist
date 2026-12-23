@@ -22,6 +22,8 @@ const (
 	MessageTypeReviewPart = "review_part"
 	MessageTypeError      = "review_error"
 	MessageTypeDevTask    = "dev_task"
+	MessageTypeStarted    = "review_started"
+	MessageTypeMRChanged  = "mr_changed"
 )
 
 type WSMessage struct {
@@ -36,6 +38,8 @@ type WSMessage struct {
 	Message    string      `json:"message,omitempty"`
 	TaskID     int64       `json:"task_id,omitempty"`
 	Status     string      `json:"status,omitempty"`
+
+	Progress *ReviewProgress `json:"progress,omitempty"`
 }
 
 type WSHub struct {
@@ -118,10 +122,25 @@ func (h *WSHub) BroadcastReview(projectID, mrID int, review interface{}) {
 	logrus.Infof("[WS] Broadcast review for MR %d to %d clients", mrID, len(h.clients))
 }
 
+// BroadcastReviewStarted lets every open panel show a review it did not start itself.
+func (h *WSHub) BroadcastReviewStarted(p ReviewProgress) {
+	h.notify(WSMessage{Type: MessageTypeStarted, ProjectID: p.ProjectID, MrID: p.IID, Progress: &p})
+}
+
+// BroadcastMRChanged tells the panel that the app created a merge request or pushed to it.
+func (h *WSHub) BroadcastMRChanged(projectID, mrID int) {
+	h.notify(WSMessage{Type: MessageTypeMRChanged, ProjectID: projectID, MrID: mrID})
+}
+
 // BroadcastDevTask tells the panel that a development task changed; the panel then fetches the
-// details over HTTP. Never blocks: a lost notification only delays the refresh.
+// details over HTTP.
 func (h *WSHub) BroadcastDevTask(taskID int64, status string) {
-	data, err := json.Marshal(WSMessage{Type: MessageTypeDevTask, TaskID: taskID, Status: status})
+	h.notify(WSMessage{Type: MessageTypeDevTask, TaskID: taskID, Status: status})
+}
+
+// notify never blocks: a lost notification only delays the refresh of the panel.
+func (h *WSHub) notify(msg WSMessage) {
+	data, err := json.Marshal(msg)
 	if err != nil {
 		return
 	}

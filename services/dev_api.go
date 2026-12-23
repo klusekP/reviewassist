@@ -20,6 +20,12 @@ func (d *DevService) Routes(g *gin.RouterGroup) {
 	g.POST("/sync", d.syncNow)
 	g.GET("/tasks/:id", d.withID(d.getTask))
 	g.GET("/tasks/:id/diff", d.withID(d.getDiff))
+	g.GET("/tasks/:id/comments", d.withID(d.getComments))
+	g.POST("/tasks/:id/how-to-test", withBody(d, func(id int64, in *struct {
+		Text string `json:"text"`
+	}) error {
+		return d.SendHowToTest(id, in.Text)
+	}))
 	g.POST("/tasks/:id/analyze", withBody(d, func(id int64, in *DevInput) error { return d.Analyze(id, in) }))
 	g.POST("/tasks/:id/approve", withBody(d, func(id int64, in *DevInput) error { return d.Approve(id, in) }))
 	g.POST("/tasks/:id/revise", withBody(d, func(id int64, in *struct {
@@ -126,6 +132,15 @@ func (d *DevService) getTask(c *gin.Context, id int64) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"task": t, "events": events})
+}
+
+func (d *DevService) getComments(c *gin.Context, id int64) {
+	comments, err := d.Comments(id)
+	if err != nil {
+		devError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"comments": comments})
 }
 
 func (d *DevService) getDiff(c *gin.Context, id int64) {

@@ -35,6 +35,12 @@ func TestStoreJiraKeysAndAllReviews(t *testing.T) {
 	if all[2].JiraKeys == nil || len(all[2].JiraKeys) != 0 {
 		t.Errorf("empty jira keys should be [] (not null): %#v", all[2].JiraKeys)
 	}
+	if err := s.SaveReview(&ReviewRecord{ProjectID: 2, IID: 10, Review: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if latest, _ := s.LatestReviews(0, 100); len(latest) != 3 || latest[0].Run != 2 || latest[1].Run != 1 {
+		t.Errorf("runs of latest reviews = %+v", latest)
+	}
 	if p1, _ := s.AllReviews(1, 100); len(p1) != 2 {
 		t.Errorf("project filter = %d, want 2", len(p1))
 	}

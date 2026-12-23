@@ -72,9 +72,10 @@ const devResultSchema = `{
     "tests": {"type": "string", "description": "what was run to verify the change and its real result; say so when nothing was run"},
     "commit_message": {"type": "string"},
     "mr_title": {"type": "string"},
-    "mr_description": {"type": "string", "description": "Markdown"}
+    "mr_description": {"type": "string", "description": "Markdown"},
+    "how_to_test": {"type": "string", "description": "test instructions for a Jira comment, in Jira wiki markup"}
   },
-  "required": ["completed", "questions", "summary", "tests", "commit_message", "mr_title", "mr_description"]
+  "required": ["completed", "questions", "summary", "tests", "commit_message", "mr_title", "mr_description", "how_to_test"]
 }`
 
 type devResult struct {
@@ -85,6 +86,7 @@ type devResult struct {
 	CommitMessage string        `json:"commit_message"`
 	MRTitle       string        `json:"mr_title"`
 	MRDescription string        `json:"mr_description"`
+	HowToTest     string        `json:"how_to_test"`
 }
 
 var devGitReadCommands = []string{"git diff", "git log", "git show", "git blame", "git status", "git ls-files"}
@@ -301,11 +303,13 @@ Rules:
 - Never repeat a question that is already answered below.
 - "repository_ok": false only when the code clearly does not match the task.
 - "understanding": 2-4 sentences: what has to be achieved. "plan": concrete steps with file paths, how it will be tested, and assumptions.
+- %s Mention such changes in "understanding".
 - Write all texts in %s.
 - %s
 
 ## Task
-%s`, t.ProjectPath, t.TargetBranch, lang, devDataNotice, issue)
+%s`, t.ProjectPath, t.TargetBranch, devCommentRule, lang, devDataNotice, issue)
+	writeEarlier(&p, t)
 	writeUserInput(&p, t)
 	return p.String()
 }
@@ -326,11 +330,14 @@ Rules:
 		p.WriteString("- You cannot run tests or builds here, so check your changes carefully by reading. State in \"tests\" that nothing was run.\n")
 	}
 	fmt.Fprintf(&p, `- If a decision that only the user can make blocks you, stop, set "completed" to false and ask in "questions". Otherwise "questions" is empty.
-- "summary", "tests", "questions" and "mr_description" in %s. For "commit_message" and "mr_title" follow the language and format of recent commits (git log), include the key %s and add no trailers that recent commits do not have.
+- %s If a comment marked "NEW SINCE THE LAST RUN" contradicts what the user approved, do not choose yourself: ask.
+- "how_to_test" is a comment for the tester, who does not see the code: preconditions and test data, numbered steps to click through, the expected result of each, and what else could have broken. Concrete and short, no file or class names. When the task came back from tests, cover every reported problem. Use Jira wiki markup (h4. heading, # numbered step, * bullet, *bold*), not Markdown. Do not claim that anything was tested.
+- "summary", "tests", "questions", "how_to_test" and "mr_description" in %s. For "commit_message" and "mr_title" follow the language and format of recent commits (git log), include the key %s and add no trailers that recent commits do not have.
 - %s
 
 ## Task
-%s`, lang, t.IssueKey, devDataNotice, issue)
+%s`, devCommentRule, lang, t.IssueKey, devDataNotice, issue)
+	writeEarlier(&p, t)
 	if t.Plan != "" {
 		fmt.Fprintf(&p, "\n## Approved plan\n%s\n", t.Plan)
 	}
@@ -342,6 +349,9 @@ Rules:
 		}
 		for i, f := range t.Feedback {
 			fmt.Fprintf(&p, "%d. %s\n", i+1, f)
+		}
+		if t.HowToTest != "" {
+			fmt.Fprintf(&p, "\nCurrent \"how_to_test\"; return it in full, changed only where the corrections require it:\n%s\n", t.HowToTest)
 		}
 	} else {
 		p.WriteString("\nIf git status shows changes already, they come from an earlier interrupted run: continue from them.\n")

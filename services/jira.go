@@ -16,7 +16,7 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// JiraService reads issue descriptions and comments (read-only).
+// JiraService reads issues; it changes only their status and adds test instructions.
 //
 // Auth:
 //   - Jira Cloud: JIRA_EMAIL + JIRA_API_TOKEN (Basic auth)
@@ -72,9 +72,13 @@ type JiraIssue struct {
 }
 
 type JiraComment struct {
-	Author  string
-	Created string
-	Body    string
+	ID        string
+	Author    string
+	Created   string // date and time shown in prompts
+	CreatedAt string // as returned by Jira
+	Updated   time.Time
+	Body      string
+	Note      string // remark of the app added in prompts
 }
 
 // NewJiraService returns nil when Jira is not configured.
@@ -318,10 +322,12 @@ func (j *JiraService) GetIssue(key string) (*JiraIssue, error) {
 			} `json:"attachment"`
 			Comment struct {
 				Comments []struct {
+					ID     string `json:"id"`
 					Author struct {
 						DisplayName string `json:"displayName"`
 					} `json:"author"`
 					Created string `json:"created"`
+					Updated string `json:"updated"`
 					Body    string `json:"body"`
 				} `json:"comments"`
 			} `json:"comment"`
@@ -365,10 +371,17 @@ func (j *JiraService) GetIssue(key string) (*JiraIssue, error) {
 	}
 	for _, c := range comments {
 		created := c.Created
-		if len(created) >= 10 {
-			created = created[:10]
+		if len(created) >= 16 {
+			created = strings.Replace(created[:16], "T", " ", 1)
 		}
-		issue.Comments = append(issue.Comments, JiraComment{Author: c.Author.DisplayName, Created: created, Body: c.Body})
+		if c.Updated == "" {
+			c.Updated = c.Created
+		}
+		updated, err := time.Parse(jiraTime, c.Updated)
+		if err != nil {
+			logrus.Debugf("[Jira] %s: comment date %q: %v", key, c.Updated, err)
+		}
+		issue.Comments = append(issue.Comments, JiraComment{ID: c.ID, Author: c.Author.DisplayName, Created: created, CreatedAt: c.Created, Updated: updated, Body: c.Body})
 	}
 	return issue, nil
 }
@@ -398,7 +411,7 @@ func (j *JiraService) BuildTaskContext(texts ...string) (string, []*JiraIssue) {
 			continue
 		}
 		issues = append(issues, issue)
-		issue.writeTo(&b)
+		b.WriteString(j.Context(issue))
 	}
 	logrus.Infof("[Jira] Loaded %d issue(s) for keys %v", len(issues), keys)
 	return truncate(b.String(), j.maxChars, "[Jira context truncated]"), issues
@@ -426,16 +439,31 @@ func (issue *JiraIssue) writeTo(b *strings.Builder) {
 	if len(issue.Comments) > 0 {
 		b.WriteString("\nComments (oldest first):\n")
 		for _, c := range issue.Comments {
-			fmt.Fprintf(b, "- [%s, %s]: %s\n", c.Author, c.Created, strings.TrimSpace(c.Body))
+			note := ""
+			if c.Note != "" {
+				note = " (" + c.Note + ")"
+			}
+			fmt.Fprintf(b, "- [%s, %s]%s: %s\n", c.Author, c.Created, note, strings.TrimSpace(c.Body))
 		}
 	}
 	b.WriteString("\n")
 }
 
-// Context is the formatted issue limited to JIRA_MAX_CHARS.
+// jiraTime is the format of dates in the Jira API.
+const jiraTime = "2006-01-02T15:04:05.000-0700"
+
+// Context is the formatted issue limited to JIRA_MAX_CHARS. A long description is shortened
+// first, because the newest decisions are in the comments at the end.
 func (j *JiraService) Context(issue *JiraIssue) string {
 	var b strings.Builder
 	issue.writeTo(&b)
+	const marker = "[description truncated]"
+	if over := b.Len() - j.maxChars; j.maxChars > 0 && over > 0 {
+		short := *issue
+		short.Description = truncate(issue.Description, max(len(issue.Description)-over-len(marker)-2, 1000), marker)
+		b.Reset()
+		short.writeTo(&b)
+	}
 	return truncate(b.String(), j.maxChars, "[Jira context truncated]")
 }
 

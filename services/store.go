@@ -31,6 +31,7 @@ type ReviewRecord struct {
 	JiraKeys  []string        `json:"jira_keys"` // Jira issues used as task context
 	CreatedAt string          `json:"created_at"`
 	Review    json.RawMessage `json:"review"`
+	Run       int             `json:"run"` // which stored review of this MR it is, from 1
 }
 
 const schema = `
@@ -186,7 +187,8 @@ func (s *Store) SaveReview(rec *ReviewRecord) error {
 	return nil
 }
 
-const reviewColumns = `id, project_id, iid, sha, title, verdict, score, engine, jira_keys, review, created_at`
+const reviewColumns = `id, project_id, iid, sha, title, verdict, score, engine, jira_keys, review, created_at,
+	(SELECT COUNT(*) FROM reviews p WHERE p.project_id = reviews.project_id AND p.iid = reviews.iid AND p.id <= reviews.id)`
 
 func scanReviews(rows *sql.Rows) ([]ReviewRecord, error) {
 	defer rows.Close()
@@ -194,7 +196,7 @@ func scanReviews(rows *sql.Rows) ([]ReviewRecord, error) {
 	for rows.Next() {
 		var r ReviewRecord
 		var review, jiraKeys string
-		if err := rows.Scan(&r.ID, &r.ProjectID, &r.IID, &r.SHA, &r.Title, &r.Verdict, &r.Score, &r.Engine, &jiraKeys, &review, &r.CreatedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.IID, &r.SHA, &r.Title, &r.Verdict, &r.Score, &r.Engine, &jiraKeys, &review, &r.CreatedAt, &r.Run); err != nil {
 			return nil, err
 		}
 		r.JiraKeys = []string{}

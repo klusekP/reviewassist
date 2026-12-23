@@ -493,6 +493,13 @@ func (g *GitLabService) GetProjects(refresh bool) ([]Project, error) {
 	return projects, nil
 }
 
+// expireProjects makes the next GetProjects read the list from GitLab.
+func (g *GitLabService) expireProjects() {
+	g.projects.mu.Lock()
+	defer g.projects.mu.Unlock()
+	g.projects.fetched = time.Time{}
+}
+
 // countOpenMRs fills OpenMRs. Projects in groups are counted from one paginated group-level
 // MR listing per top-level group (a few requests instead of one per project); projects in
 // personal namespaces, or when the group listing fails, are counted one by one.

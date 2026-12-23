@@ -90,6 +90,8 @@
               <div class="tree-mr" :class="{ selected: route.view === 'mr' && route.pid === p.id && route.iid === m.iid }" @click="openMR(p.id, m.iid)" :title="m.title">
                 <span class="dot" :class="status(p.id, m).dot"></span>
                 <span class="ellipsis" style="flex: 1" x-text="m.title"></span>
+                <span class="rerun" x-show="running[p.id + '/' + m.iid] && review(p.id, m.iid)" x-text="t('nav.rerunning')"></span>
+                <span class="rerun" x-show="!running[p.id + '/' + m.iid] && review(p.id, m.iid)?.run > 1" :title="t('nav.rerun', { n: review(p.id, m.iid)?.run })" x-text="'↻' + review(p.id, m.iid)?.run"></span>
                 <span class="iid" x-text="'!' + m.iid"></span>
               </div>
             </template>
@@ -111,6 +113,7 @@
             <div class="recent-item" @click="openMR(r.pid, r.iid)">
               <span class="dot purple pulse"></span>
               <span class="ellipsis" style="flex: 1" x-text="r.title"></span>
+              <span class="rerun" x-show="review(r.pid, r.iid)" x-text="t('nav.rerunning')"></span>
               <span class="when" x-text="elapsed(r.started_at)"></span>
             </div>
           </template>
@@ -124,6 +127,7 @@
             <div class="recent-item" @click="openMR(r.pid, r.iid)">
               <span class="dot" :class="verdict(r.verdict)?.dot || 'blue'"></span>
               <span class="ellipsis" style="flex: 1" x-text="r.title"></span>
+              <span class="rerun" x-show="r.run > 1" :title="t('nav.rerun', { n: r.run })" x-text="'↻' + r.run"></span>
               <span class="when" x-text="relTime(r.timestamp)"></span>
             </div>
           </template>
@@ -365,7 +369,7 @@
                     <td><span class="status-pill"><span class="dot" :class="devStatus(d).dot"></span><span x-text="devStatus(d).label"></span></span></td>
                     <td>
                       <div class="mr-title" :title="d.summary"><span class="t" x-text="d.summary"></span></div>
-                      <div class="mr-sub"><a class="jira-key" :href="d.url" target="_blank" rel="noopener" @click.stop><span x-text="d.issue_key"></span><svg class="icon icon-sm"><use href="#i-external"/></svg></a><span class="faint" x-text="d.type"></span><span class="chip ok" x-show="d.active && d.in_sprint" :title="t('dev.sprintTitle')" x-text="t('dev.sprint')"></span><span class="chip" :class="{ warn: devHasReview(d) }" x-show="d.open_mr || d.mr_iid" x-text="'MR !' + (d.open_mr?.iid || d.mr_iid) + (devHasReview(d) ? ' · ' + t('dev.reviewShort', { n: d.review_open }) : '')"></span></div>
+                      <div class="mr-sub"><a class="jira-key" :href="d.url" target="_blank" rel="noopener" @click.stop><span x-text="d.issue_key"></span><svg class="icon icon-sm"><use href="#i-external"/></svg></a><span class="faint" x-text="d.type"></span><span class="chip warn" x-show="d.reopened && d.status !== 'done'" :title="t('dev.reopenedTitle')" x-text="t('dev.reopened')"></span><span class="chip ok" x-show="d.active && d.in_sprint" :title="t('dev.sprintTitle')" x-text="t('dev.sprint')"></span><span class="chip" :class="{ warn: devHasReview(d) }" x-show="d.open_mr || d.mr_iid" x-text="'MR !' + (d.open_mr?.iid || d.mr_iid) + (devHasReview(d) ? ' · ' + t('dev.reviewShort', { n: d.review_open }) : '')"></span><span class="chip" x-show="d.ai_review" :title="devAI(d).label"><span class="dot" :class="devAI(d).dot"></span><span x-text="devAI(d).chip"></span></span></div>
                     </td>
                     <td class="hide-md muted ellipsis" x-text="d.project_path || '—'"></td>
                     <td class="hide-md muted"><span x-show="d.active" x-text="d.jira_status"></span><span class="chip" x-show="!d.active" :title="t('dev.inactiveTitle')" x-text="t('dev.inactive')"></span></td>
@@ -436,11 +440,20 @@
                       <div class="faint mono dev-dir" x-show="devMR.title" x-text="devMR.title"></div>
                       <p class="dev-review-state" :class="{ open: devTask.review_open }" x-text="devTask.review_open ? t('dev.reviewOpen', { n: devTask.review_open }) : t('dev.reviewNone')"></p>
                       <p class="dev-ci" x-show="devTask.ci_status && devTask.mr_iid === devMR.iid"><span class="dot" :class="devCIDot(devTask)"></span><a :href="devTask.ci_url || devMR.url" target="_blank" rel="noopener" x-text="t('dev.ci.' + devTask.ci_status)"></a><span class="faint" x-show="devTask.ci_watch" x-text="t('dev.ciWillMove', { status: dev.reviewStatus })"></span></p>
-                      <p class="dev-ci" x-show="devTask.ai_review && devTask.mr_iid === devMR.iid"><span class="dot" :class="devAI.dot"></span><a :href="'#/p/' + devTask.project_id + '/mr/' + devTask.mr_iid" x-text="devAI.label"></a><span class="faint" x-show="devTask.ai_review === 'done' && config.post_to_gitlab && config.gitlab_mode === 'draft'" x-text="t('dev.aiDrafts')"></span></p>
+                      <p class="dev-ci" x-show="devTask.ai_review && devTask.mr_iid === devMR.iid"><span class="dot" :class="devAI(devTask).dot"></span><a :href="'#/p/' + devTask.project_id + '/mr/' + devTask.mr_iid" x-text="devAI(devTask).label"></a><span class="faint" x-show="devTask.ai_review === 'done' && config.post_to_gitlab && config.gitlab_mode === 'draft'" x-text="t('dev.aiDrafts')"></span></p>
                       <div class="dev-buttons">
                         <button x-show="devCanCheckReview" :class="devTask.review_open && devTask.status !== 'fixes' ? 'btn-primary' : 'btn-outline'" :disabled="devBusy" @click="devAction('check-review')" x-text="t(devTask.status === 'fixes' ? 'dev.checkReviewAgain' : 'dev.checkReview')"></button>
+                        <button class="btn-outline" x-show="devTask.status === 'mr'" :disabled="devBusy" :title="t('dev.retestTitle')" @click="devRetest()" x-text="t('dev.retest')"></button>
                         <a class="btn-outline" :href="devMR.url" target="_blank" rel="noopener"><svg class="icon icon-sm"><use href="#i-external"/></svg><span x-text="t('dev.openMR')"></span></a>
                       </div>
+                    </div>
+                  </template>
+
+                  <template x-if="devTask.earlier && devTask.earlier.branch">
+                    <div class="card"><h3 x-text="t('dev.earlier')"></h3>
+                      <p class="dev-ci"><span class="branch" x-text="devTask.earlier.branch"></span><a x-show="devTask.earlier.mr_iid" :href="devTask.earlier.mr_url" target="_blank" rel="noopener" x-text="'!' + devTask.earlier.mr_iid + ' – ' + t('dev.mrState.' + (devTask.earlier.mr_state || 'none'))"></a><span class="faint" x-show="!devTask.earlier.mr_iid" x-text="t('dev.mrState.none')"></span></p>
+                      <div class="muted" x-text="devTask.earlier.continue ? t('dev.earlierContinue') : t('dev.earlierNew', { branch: devTask.branch })"></div>
+                      <label class="dev-check" style="margin: 12px 0 0" x-show="devCanPrepare && (devTask.earlier.continue || devTask.fresh)"><input type="checkbox" x-model="devForm.fresh" /><span x-text="t('dev.fresh', { target: devTask.target_branch })"></span></label>
                     </div>
                   </template>
 
@@ -505,6 +518,7 @@
                       </div>
 
                       <label class="dev-field"><span x-text="t('dev.prompt')"></span><textarea class="input" rows="4" x-model="devForm.prompt" :placeholder="t('dev.promptPlaceholder')"></textarea></label>
+                      <div class="dev-warn" x-show="devUnread" x-text="t('dev.unreadWarn', { n: devUnread })"></div>
                       <div class="dev-warn" x-show="devRepoChanged" x-text="t('dev.repoChanged')"></div>
                       <div class="dev-buttons">
                         <button class="btn-primary" x-show="devTask.status === 'ready' || (devTask.status === 'failed' && devTask.plan)" :disabled="devBusy || devRepoChanged || !devForm.project_id" @click="devApprove()"><svg class="icon icon-sm" style="fill: currentColor"><use href="#i-play"/></svg><span x-text="t('dev.approve')"></span></button>
@@ -536,8 +550,9 @@
                         </div>
                         <label class="dev-field"><span x-text="t('dev.commitMessage')"></span><textarea class="input mono" rows="3" x-model="devForm.commit_message"></textarea></label>
                         <label class="dev-field" x-show="!devTask.mr_iid"><span x-text="t('dev.mrTitle')"></span><input class="input" x-model="devForm.mr_title" /></label>
-                        <label class="dev-field" x-show="!devTask.mr_iid"><span x-text="t('dev.mrDescription')"></span><textarea class="input" rows="6" x-model="devForm.mr_description"></textarea></label>
+                        <label class="dev-field" x-show="!devTask.mr_iid"><span x-text="t('dev.mrDescription')"></span><textarea class="input" rows="10" x-model="devForm.mr_description"></textarea><small class="faint" x-show="/^\/[a-z_]+|%\{[a-z_]+\}/m.test(devForm.mr_description || '')" x-text="t('dev.mrActions')"></small></label>
                         <label class="dev-check" x-show="!devTask.mr_iid"><input type="checkbox" x-model="devForm.draft" /><span x-text="t('dev.draft')"></span></label>
+                        <label class="dev-field"><span x-text="t('dev.howToTest')"></span><textarea class="input" rows="8" x-model="devForm.how_to_test"></textarea><small class="faint" x-text="t(devTask.how_to_test_id ? 'dev.howToTestUpdate' : 'dev.howToTestHint')"></small></label>
                         <div class="dev-buttons"><button class="btn-primary" :disabled="devBusy || !!devForm.feedback.trim() || !devForm.branch || !devForm.commit_message.trim() || !devForm.mr_title.trim()" @click="devPublish()" x-text="t(devTask.mr_iid ? 'dev.publishFixes' : 'dev.publish')"></button></div>
                         <small class="faint" x-show="dev.autoReview" x-text="t('dev.publishReviews')"></small>
                         <small class="faint" x-show="dev.moveJira" x-text="t('dev.publishMoves', { status: dev.reviewStatus })"></small>
@@ -558,6 +573,31 @@
                       </template>
                     </div>
                   </template>
+
+                  <template x-if="devTask.how_to_test && ['mr', 'fixes', 'done'].includes(devTask.status) && (devTask.how_to_test_id || devTask.how_to_test_error)">
+                    <div class="card dev-form"><h3 x-text="t('dev.howToTestCard')"></h3>
+                      <template x-if="!devTask.how_to_test_error"><div><div class="dev-comment-body" x-text="devTask.how_to_test"></div><a class="faint dev-back" style="margin: 10px 0 0" :href="devTask.url + '?focusedCommentId=' + devTask.how_to_test_id" target="_blank" rel="noopener" x-text="t('dev.howToTestOpen')"></a></div></template>
+                      <template x-if="devTask.how_to_test_error"><div>
+                        <div class="dev-warn" x-text="t('dev.howToTestFailed', { msg: devTask.how_to_test_error })"></div>
+                        <label class="dev-field"><textarea class="input" rows="8" x-model="devForm.how_to_test"></textarea></label>
+                        <button class="btn-primary" :disabled="devBusy || !devForm.how_to_test.trim()" @click="devAction('how-to-test', { text: devForm.how_to_test })" x-text="t('dev.howToTestSend')"></button>
+                      </div></template>
+                    </div>
+                  </template>
+
+                  <div class="card">
+                    <h3><span x-text="t('dev.comments')"></span><span class="faint" x-show="devComments" x-text="(devComments || []).length"></span><button class="btn-ghost" style="margin-left: auto" :title="t('dev.commentsRefresh')" :aria-label="t('dev.commentsRefresh')" @click="loadDevComments()"><svg class="icon icon-sm"><use href="#i-refresh"/></svg></button></h3>
+                    <div class="del" x-show="devCommentsError" x-text="devCommentsError"></div>
+                    <div class="faint" x-show="devComments && !devComments.length && !devCommentsError" x-text="t('dev.commentsNone')"></div>
+                    <div class="dev-comments">
+                      <template x-for="c in devComments || []" :key="c.id">
+                        <div class="dev-comment">
+                          <div class="dev-comment-head"><b x-text="c.author"></b><span class="faint" x-text="new Date(c.created.replace(/([+-]\d\d)(\d\d)$/, '$1:$2')).toLocaleString(locale)"></span><span class="chip warn" x-show="c.unread" :title="t('dev.commentUnreadTitle')" x-text="t('dev.commentUnread')"></span><span class="chip" x-show="c.after_work" :title="t('dev.commentAfterTitle')" x-text="t('dev.commentAfter')"></span><span class="chip" x-show="c.own" x-text="t('dev.howToTestCard')"></span></div>
+                          <div class="dev-comment-body" x-text="c.body"></div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
 
                   <template x-if="devTask.understanding"><div class="card"><h3 x-text="t('dev.understanding')"></h3><div class="md" x-html="md(devTask.understanding)"></div></div></template>
                   <template x-if="devTask.plan"><div class="card"><h3 x-text="t('dev.plan')"></h3><div class="md" x-html="md(devTask.plan)"></div></div></template>

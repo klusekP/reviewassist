@@ -22,6 +22,8 @@ function devModule() {
     devTask: null,
     devEvents: [],
     devFiles: [],
+    devComments: null,    // Jira comments of the open task; null: not loaded
+    devCommentsError: '',
     devForm: {},
     devBusy: false,       // an action of the user is being sent
     devTaskError: '',
@@ -58,7 +60,7 @@ function devModule() {
       finally { this.dev.syncing = false; }
     },
     openDevTask(id) {
-      if (this.devTask?.id !== id) { this.devTask = null; this.devEvents = []; this.devFiles = []; this.devForm = {}; this.devTaskError = ''; }
+      if (this.devTask?.id !== id) { this.devTask = null; this.devEvents = []; this.devFiles = []; this.devForm = {}; this.devTaskError = ''; this.devComments = null; this.devCommentsError = ''; }
       this.loadDevTask(id);
     },
     /** Fetch the task and the log lines added since the last call; calls never overlap. */
@@ -73,6 +75,7 @@ function devModule() {
         if (changed) {
           this.resetDevForm();
           this.loadDevDiff();
+          this.loadDevComments();
           this.$nextTick(() => document.querySelector('.main .content')?.scrollTo({ top: 0 }));
         }
         this.appendDevEvents(data.events || []);
@@ -101,6 +104,15 @@ function devModule() {
         this.toast(this.t('dev.diffFailed'), e.message, 'red', 9000);
       }
     },
+    async loadDevComments() {
+      const id = this.devTask.id;
+      try {
+        const data = await this.api(`/api/v1/dev/tasks/${id}/comments`);
+        if (this.devTask?.id === id) { this.devComments = data.comments || []; this.devCommentsError = ''; }
+      } catch (e) {
+        if (this.devTask?.id === id) this.devCommentsError = e.message;
+      }
+    },
     onDevMessage(msg) {
       if (msg.status && !listTimer) listTimer = setTimeout(() => { listTimer = null; this.loadDevList(); }, 200);
       if (this.route.view === 'dev' && this.route.id === msg.task_id && !taskTimer) {
@@ -117,6 +129,7 @@ function devModule() {
       const t = this.devTask;
       this.devForm = {
         project_id: t.project_id || 0, target_branch: t.target_branch || '', prompt: t.prompt || '', answers: {}, feedback: '',
+        fresh: !!t.fresh, how_to_test: t.how_to_test || '',
         fixes: Object.fromEntries((t.fixes || []).map(f => [f.id, f.verdict === 'fix'])), fixNotes: {}, fixPrompt: '',
         branch: t.branch, commit_message: t.commit_message, mr_title: t.mr_title, mr_description: t.mr_description,
         draft: this.devForm.draft || false,
@@ -132,6 +145,7 @@ function devModule() {
       try {
         await this.api(`/api/v1/dev/tasks/${id}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         await Promise.all([this.loadDevTask(id), this.loadDevList()]);
+        return true;
       } catch (e) {
         this.toast(this.t('dev.actionFailed'), e.message, 'red', 9000);
       } finally {
@@ -140,7 +154,7 @@ function devModule() {
     },
     devInput() {
       const f = this.devForm;
-      return { project_id: f.project_id, target_branch: f.target_branch, prompt: f.prompt, answers: { ...f.answers } };
+      return { project_id: f.project_id, target_branch: f.target_branch, prompt: f.prompt, answers: { ...f.answers }, fresh: f.fresh };
     },
     devAnalyze() { this.devAction('analyze', this.devInput()); },
     devApprove() { this.devAction('approve', this.devInput()); },
@@ -150,8 +164,13 @@ function devModule() {
       this.devAction('fix', { selected: Object.keys(f.fixes).filter(id => f.fixes[id]), notes: { ...f.fixNotes }, prompt: f.fixPrompt });
     },
     devPublish() {
-      const { branch, commit_message, mr_title, mr_description, draft } = this.devForm;
-      this.devAction('publish', { branch, commit_message, mr_title, mr_description, draft });
+      const { branch, commit_message, mr_title, mr_description, draft, how_to_test } = this.devForm;
+      this.devAction('publish', { branch, commit_message, mr_title, mr_description, draft, how_to_test });
+    },
+    /** The task came back from tests: analyse it again with its branch and the new Jira comments. */
+    async devRetest() {
+      const id = this.devTask.id;
+      if (await this.devAction('reopen') && this.devTask?.id === id && this.devTask.status === 'new') this.devAnalyze();
     },
     async devFinish() {
       const { id, issue_key: key } = this.devTask;
@@ -214,10 +233,13 @@ function devModule() {
       return o ? { url: o.url, iid: o.iid, title: `${o.project_path}: ${o.source}` } : null;
     },
     /** State of the code review started by the app after the push. */
-    get devAI() {
-      const t = this.devTask, v = t.ai_review === 'done' && this.verdict(t.ai_verdict);
+    devAI(t) {
+      const v = t.ai_review === 'done' && this.verdict(t.ai_verdict);
       const dot = { pending: 'purple pulse', running: 'purple pulse', done: 'green', failed: 'red' }[t.ai_review] || '';
-      return v ? { dot: v.dot || dot, label: `${this.t('dev.ai.done')}: ${v.label}` } : { dot, label: t.ai_review ? this.t('dev.ai.' + t.ai_review) : '' };
+      // the result of the current run is already stored once it is done
+      const again = (this.review(t.project_id, t.mr_iid)?.run || 0) > (t.ai_review === 'done' ? 1 : 0);
+      const label = v ? `${this.t('dev.ai.done')}: ${v.label}` : t.ai_review ? this.t('dev.ai.' + t.ai_review) : '';
+      return { dot: v?.dot || dot, label, chip: this.t(again ? 'dev.aiChipAgain' : 'dev.aiChip') };
     },
     get devCanCheckReview() { return DEV_REVIEWABLE.includes(this.devTask.status); },
     get devFixCount() { return Object.values(this.devForm.fixes || {}).filter(Boolean).length; },
@@ -230,8 +252,9 @@ function devModule() {
     /** The earlier analysis does not apply to another repository or branch. */
     get devRepoChanged() {
       const t = this.devTask, f = this.devForm;
-      return !!t.plan && (f.project_id !== t.project_id || f.target_branch !== t.target_branch);
+      return !!t.plan && (f.project_id !== t.project_id || f.target_branch !== t.target_branch || f.fresh !== !!t.fresh);
     },
+    get devUnread() { return (this.devComments || []).filter(c => c.unread).length; },
     get devUnanswered() { return (this.devTask.questions || []).filter(q => !(this.devForm.answers[q.id] || '').trim()).length; },
     get devStats() { return { add: this.devFiles.reduce((s, f) => s + f.add, 0), del: this.devFiles.reduce((s, f) => s + f.del, 0) }; },
   };

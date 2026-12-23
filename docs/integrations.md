@@ -27,8 +27,8 @@ The project list and open MR counts are cached for 5 minutes. The refresh button
 
 ## Jira
 
-Jira is optional and **read-only**: the app only reads issues to use them as review context. It
-never writes to Jira.
+Jira is optional. Code review only reads issues. The [Jira tasks](jira-tasks.md) feature also changes the
+status of a task after CI passes and adds the test instructions you approved as a comment.
 
 | Jira type | `JIRA_URL` | `JIRA_EMAIL` | `JIRA_API_TOKEN` |
 |---|---|---|---|

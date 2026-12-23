@@ -60,11 +60,7 @@ func (m *RepoManager) PrepareDevWorktree(ctx context.Context, t *DevTask) (dir, 
 	if dir, err = m.devDir(t.IssueKey); err != nil {
 		return "", "", err
 	}
-	start := t.BaseSHA
-	if t.MRIID != 0 { // only changes that are not in the merge request yet
-		start = t.PushedSHA
-	}
-	if t.WorktreeDir == dir && start != "" && m.hasDevChanges(ctx, dir, start) {
+	if m.devChangesKept(ctx, t) {
 		return dir, t.BaseSHA, nil
 	}
 	if err := m.ensureClone(ctx); err != nil {
@@ -85,7 +81,7 @@ func (m *RepoManager) PrepareDevWorktree(ctx context.Context, t *DevTask) (dir, 
 	if base, err = m.git(ctx, false, "--git-dir", bare, "rev-parse", ref+"^{commit}"); err != nil {
 		return "", "", err
 	}
-	if t.MRIID != 0 { // continue from the current state of the merge request
+	if t.MRIID != 0 || t.continues() { // continue from the current state of the branch
 		if base, err = m.fetchHead(ctx, t.Branch); err != nil {
 			return "", "", err
 		}
@@ -96,6 +92,16 @@ func (m *RepoManager) PrepareDevWorktree(ctx context.Context, t *DevTask) (dir, 
 		return "", "", err
 	}
 	return dir, base, nil
+}
+
+// devChangesKept tells that the worktree of a task contains changes that were not pushed yet.
+func (m *RepoManager) devChangesKept(ctx context.Context, t *DevTask) bool {
+	dir, err := m.devDir(t.IssueKey)
+	start := t.BaseSHA
+	if t.MRIID != 0 { // only changes that are not in the merge request yet
+		start = t.PushedSHA
+	}
+	return err == nil && t.WorktreeDir == dir && start != "" && m.hasDevChanges(ctx, dir, start)
 }
 
 // fetchHead downloads a branch and returns its commit; local branches stay unchanged because
@@ -219,7 +225,7 @@ func (m *RepoManager) CommitAndPush(ctx context.Context, t *DevTask, author *Git
 	}
 	remoteSHA, _, _ := strings.Cut(remote, "\t")
 	moved := remoteSHA != "" && remoteSHA != t.PushedSHA
-	if moved && t.MRIID == 0 {
+	if moved && t.MRIID == 0 && !t.continues() {
 		return "", i18n.Errorf("dev.err.branchExists", t.Branch)
 	}
 

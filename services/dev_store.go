@@ -64,6 +64,12 @@ type DevTask struct {
 	Prompt        string        `json:"prompt"`   // additional instructions of the user
 	Feedback      []string      `json:"feedback"` // corrections requested after seeing the code
 
+	Reopened      bool        `json:"reopened"` // finished before and started again
+	Earlier       *DevEarlier `json:"earlier"`  // earlier branch or merge request; nil: not checked yet
+	Fresh         bool        `json:"fresh"`    // the user does not want to continue the earlier branch
+	CommentsRead  bool        `json:"comments_read"`
+	CommentsUntil time.Time   `json:"comments_until"` // newest Jira comment seen by the agent
+
 	WorktreeDir string `json:"worktree_dir"`
 	BaseSHA     string `json:"base_sha"`
 	PushedSHA   string `json:"pushed_sha"`
@@ -76,6 +82,12 @@ type DevTask struct {
 	MRDescription string `json:"mr_description"`
 	MRIID         int    `json:"mr_iid"`
 	MRURL         string `json:"mr_url"`
+
+	HowToTest      string   `json:"how_to_test"`       // test instructions for a Jira comment
+	HowToTestID    string   `json:"how_to_test_id"`    // the comment; later pushes update it
+	HowToTestSent  string   `json:"how_to_test_sent"`  // its last sent text
+	HowToTestError string   `json:"how_to_test_error"` // sending failed
+	OwnComments    []string `json:"own_comments"`      // IDs of all comments added by the app
 
 	CIWatch  bool   `json:"ci_watch"`  // the pipeline of the last push is watched
 	CIStatus string `json:"ci_status"` // waiting | passed | failed | manual | none

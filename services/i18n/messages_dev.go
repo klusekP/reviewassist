@@ -3,6 +3,16 @@ package i18n
 // Messages of the Jira task development feature (UI language).
 
 var devPL = map[string]string{
+	"dev.err.earlierChanged":          "Znaleziono wcześniejszy branch lub MR tego zadania albo ich stan się zmienił (szczegóły w karcie „Wcześniejsza praca”). Uruchom analizę ponownie, żeby plan to uwzględnił",
+	"dev.err.comment":                 "Jira odrzuciła komentarz (HTTP %d): %s",
+	"dev.err.noHowToTest":             "Opis testów nie może być pusty",
+	"dev.ev.earlierNone":              "Nie znaleziono wcześniejszego brancha ani MR tego zadania",
+	"dev.ev.earlierContinue":          "Znaleziono wcześniejszą pracę: branch %s, MR: %s – agent będzie ją kontynuował",
+	"dev.ev.earlierNew":               "Znaleziono wcześniejszą pracę: branch %s, MR: %s – nowe zmiany trafią na nowy branch %s",
+	"dev.ev.cameBack":                 "Zadanie wróciło w Jira do pracy – po uruchomieniu analizy sprawdzę branch i nowe komentarze",
+	"dev.ev.testAdded":                "Dodano komentarz „How to test” w Jira pod %s",
+	"dev.ev.testUpdated":              "Zaktualizowano komentarz „How to test” w Jira pod %s",
+	"dev.ev.testFailed":               "Nie udało się dodać komentarza „How to test” w Jira: %s",
 	"api.crossOrigin":                 "Żądanie z innej strony zostało odrzucone",
 	"dev.err.notFound":                "Nie ma takiego zadania",
 	"dev.err.busy":                    "Agent już pracuje nad tym zadaniem",
@@ -37,6 +47,7 @@ var devPL = map[string]string{
 	"dev.ev.develop":                  "Agent pisze kod",
 	"dev.ev.review":                   "Kod gotowy – czeka na zgodę na commit, push i MR",
 	"dev.ev.publish":                  "Zatwierdzono – commit i push gałęzi %s",
+	"dev.ev.noTemplate":               "Nie udało się pobrać domyślnego szablonu MR z GitLaba – sprawdź opis MR przed zatwierdzeniem: %s",
 	"dev.ev.pushed":                   "Wypchnięto commit %s",
 	"dev.ev.done":                     "Utworzono merge request: %s",
 	"dev.ev.finished":                 "Oznaczono jako zrobione – katalog roboczy usunięty",
@@ -99,6 +110,16 @@ var devPL = map[string]string{
 }
 
 var devEN = map[string]string{
+	"dev.err.earlierChanged":          "An earlier branch or MR of this task was found, or its state changed (see the \"Earlier work\" card). Run the analysis again so that the plan takes it into account",
+	"dev.err.comment":                 "Jira rejected the comment (HTTP %d): %s",
+	"dev.err.noHowToTest":             "The test instructions cannot be empty",
+	"dev.ev.earlierNone":              "No earlier branch or MR of this task found",
+	"dev.ev.earlierContinue":          "Earlier work found: branch %s, MR: %s – the agent will continue it",
+	"dev.ev.earlierNew":               "Earlier work found: branch %s, MR: %s – new changes go to the new branch %s",
+	"dev.ev.cameBack":                 "The task is in progress in Jira again – the analysis will check its branch and new comments",
+	"dev.ev.testAdded":                "Added the \"How to test\" comment in Jira to %s",
+	"dev.ev.testUpdated":              "Updated the \"How to test\" comment in Jira of %s",
+	"dev.ev.testFailed":               "Cannot add the \"How to test\" comment in Jira: %s",
 	"api.crossOrigin":                 "Request from another site rejected",
 	"dev.err.notFound":                "No such task",
 	"dev.err.busy":                    "The agent is already working on this task",
@@ -133,6 +154,7 @@ var devEN = map[string]string{
 	"dev.ev.develop":                  "The agent is writing code",
 	"dev.ev.review":                   "Code ready – waiting for permission to commit, push and open an MR",
 	"dev.ev.publish":                  "Approved – committing and pushing branch %s",
+	"dev.ev.noTemplate":               "Cannot read the default MR template from GitLab – check the MR description before approving: %s",
 	"dev.ev.pushed":                   "Pushed commit %s",
 	"dev.ev.done":                     "Merge request created: %s",
 	"dev.ev.finished":                 "Marked as done – working directory deleted",

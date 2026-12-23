@@ -298,8 +298,17 @@ func (d *DevService) Sync() (err error) {
 	if err != nil { // e.g. Jira without boards: the label is informational only
 		logrus.Warnf("[Dev] Cannot check active sprints: %v", err)
 	}
+	back, err := d.cameBack(rs, issues)
+	if err != nil {
+		return err
+	}
 	if err := d.merge(issues, complete, sprint); err != nil {
 		return err
+	}
+	for _, id := range back {
+		if err := d.reopen(id, []string{DevDone}, "dev.ev.cameBack"); err != nil {
+			logrus.Warnf("[Dev] Cannot reopen task %d: %v", id, err)
+		}
 	}
 	if err := d.syncReviews(rs); err != nil {
 		logrus.Warnf("[Dev] Cannot check reviews: %v", err)
@@ -386,6 +395,7 @@ type DevInput struct {
 	TargetBranch string            `json:"target_branch"`
 	Prompt       string            `json:"prompt"`
 	Answers      map[string]string `json:"answers"` // question ID -> answer
+	Fresh        bool              `json:"fresh"`   // do not continue the earlier branch
 }
 
 func (d *DevService) project(rs *ReviewService, id int) (*Project, error) {
@@ -409,7 +419,7 @@ func (t *DevTask) setProject(p *Project, target string) {
 	t.NeedsProject, t.Candidates = false, nil
 }
 
-// apply stores the user's input in the task; changed tells that the repository or target branch
+// apply stores the user's input in the task; changed tells that the repository or a branch
 // is different, so an earlier analysis no longer applies.
 func (in *DevInput) apply(t *DevTask, p *Project) (changed bool) {
 	t.Prompt = strings.TrimSpace(in.Prompt)
@@ -422,12 +432,15 @@ func (in *DevInput) apply(t *DevTask, p *Project) (changed bool) {
 		}
 	}
 	t.Questions = open
+	if in.Fresh != t.Fresh {
+		t.Fresh, t.Branch, t.PushedSHA, changed = in.Fresh, "", "", true
+	}
 	if p != nil {
 		oldID, oldTarget := t.ProjectID, t.TargetBranch
 		t.setProject(p, strings.TrimSpace(in.TargetBranch))
-		changed = t.ProjectID != oldID || t.TargetBranch != oldTarget
-		if changed {
-			t.Branch, t.PushedSHA, t.MRIID, t.MRURL = "", "", 0, ""
+		if t.ProjectID != oldID || t.TargetBranch != oldTarget {
+			changed = true
+			t.Branch, t.PushedSHA, t.MRIID, t.MRURL, t.Earlier = "", "", 0, "", nil
 		}
 	}
 	return changed
@@ -481,13 +494,13 @@ func (d *DevService) analyze(ctx context.Context, t DevTask) func(*DevTask) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.AgentTimeoutMin)*time.Minute)
 	defer cancel()
 
-	issue, err := d.issueContext(rs, &t)
+	issue, err := d.readIssue(rs, &t)
 	if err != nil {
 		return fail(err)
 	}
 	var cost float64
 	if t.ProjectID == 0 {
-		pick, project, c, err := d.pickProject(ctx, rs, &t, issue)
+		pick, project, c, err := d.pickProject(ctx, rs, &t, rs.jira.Context(issue))
 		cost = c
 		if err != nil {
 			return fail(err)
@@ -508,7 +521,7 @@ func (d *DevService) analyze(ctx context.Context, t DevTask) func(*DevTask) {
 	c, err := d.withWorktree(ctx, rs, &t, func(repo *RepoManager) (float64, error) {
 		d.status(t.ID, "dev.ev.analyze")
 		return runDevAgent(ctx, cfg, devAgentRun{
-			dir: t.WorktreeDir, prompt: buildAnalysisPrompt(cfg.LanguageName(), issue, &t), schema: devAnalysisSchema,
+			dir: t.WorktreeDir, prompt: buildAnalysisPrompt(cfg.LanguageName(), t.taskContext(rs.jira, issue), &t), schema: devAnalysisSchema,
 			tools: []string{"Read", "Grep", "Glob", "Bash"}, commands: devGitReadCommands, maxTurns: cfg.AgentMaxTurns,
 		}, d.agentEvent(t.ID), &res)
 	})
@@ -526,6 +539,7 @@ func (d *DevService) analyze(ctx context.Context, t DevTask) func(*DevTask) {
 	}
 	return func(cur *DevTask) {
 		t.copyWorkspace(cur)
+		cur.markCommentsRead(issue)
 		cur.Status = DevReady
 		if needsInfo {
 			cur.Status = DevNeedsInfo
@@ -546,6 +560,7 @@ func numberQuestions(qs []DevQuestion) []DevQuestion {
 func (t *DevTask) copyWorkspace(to *DevTask) {
 	to.ProjectID, to.ProjectPath, to.TargetBranch = t.ProjectID, t.ProjectPath, t.TargetBranch
 	to.WorktreeDir, to.BaseSHA, to.PushedSHA, to.Branch = t.WorktreeDir, t.BaseSHA, t.PushedSHA, t.Branch
+	to.Earlier = t.Earlier
 }
 
 func (d *DevService) agentEvent(id int64) func(kind, text string) {
@@ -557,21 +572,21 @@ func (d *DevService) agentEvent(id int64) func(kind, text string) {
 	}
 }
 
-func (d *DevService) issueContext(rs *ReviewService, t *DevTask) (string, error) {
+func (d *DevService) readIssue(rs *ReviewService, t *DevTask) (*JiraIssue, error) {
 	if rs.jira == nil {
-		return "", i18n.Errorf("dev.err.noJira")
+		return nil, i18n.Errorf("dev.err.noJira")
 	}
 	d.status(t.ID, "dev.ev.readJira", t.IssueKey)
-	issue, err := rs.jira.GetIssue(t.IssueKey)
-	if err != nil {
-		return "", err
-	}
-	return rs.jira.Context(issue), nil
+	return rs.jira.GetIssue(t.IssueKey)
 }
 
 // withWorktree prepares the local copy of the repository (stored in t) and runs f.
 func (d *DevService) withWorktree(ctx context.Context, rs *ReviewService, t *DevTask, f func(*RepoManager) (float64, error)) (float64, error) {
-	repo := rs.forProject(t.ProjectID).repo
+	rs = rs.forProject(t.ProjectID)
+	repo := rs.repo
+	if err := d.resolveEarlier(ctx, rs, t); err != nil {
+		return 0, err
+	}
 	if t.Branch == "" {
 		t.Branch = rs.config.DevBranchPrefix + t.IssueKey
 	}
@@ -678,7 +693,7 @@ func (d *DevService) develop(ctx context.Context, t DevTask) func(*DevTask) {
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.DevTimeoutMin)*time.Minute)
 	defer cancel()
 
-	issue, err := d.issueContext(rs, &t)
+	issue, err := d.readIssue(rs, &t)
 	if err != nil {
 		return fail(err)
 	}
@@ -687,7 +702,7 @@ func (d *DevService) develop(ctx context.Context, t DevTask) func(*DevTask) {
 	cost, err = d.withWorktree(ctx, rs, &t, func(repo *RepoManager) (float64, error) {
 		d.status(t.ID, "dev.ev.develop")
 		c, err := runDevAgent(ctx, cfg, devAgentRun{
-			dir: t.WorktreeDir, prompt: buildDevPrompt(cfg.LanguageName(), issue, &t, cfg.DevCommands), schema: devResultSchema,
+			dir: t.WorktreeDir, prompt: buildDevPrompt(cfg.LanguageName(), t.taskContext(rs.jira, issue), &t, cfg.DevCommands), schema: devResultSchema,
 			tools:    []string{"Read", "Grep", "Glob", "Bash", "Edit", "Write"},
 			commands: append(slices.Clone(devGitReadCommands), cfg.DevCommands...), edit: true, maxTurns: cfg.DevMaxTurns,
 		}, d.agentEvent(t.ID), &res)
@@ -701,6 +716,7 @@ func (d *DevService) develop(ctx context.Context, t DevTask) func(*DevTask) {
 		d.status(t.ID, "dev.ev.needsInfo")
 		return func(cur *DevTask) {
 			t.copyWorkspace(cur)
+			cur.markCommentsRead(issue)
 			cur.Status, cur.Questions, cur.Result = DevNeedsInfo, numberQuestions(res.Questions), res.Summary
 			cur.CostUSD += cost
 		}
@@ -709,16 +725,21 @@ func (d *DevService) develop(ctx context.Context, t DevTask) func(*DevTask) {
 		fin := fail(i18n.Errorf("dev.err.noChanges"))
 		return func(cur *DevTask) { cur.Result = res.Summary; fin(cur) }
 	}
+	t.adoptEarlierMR()
+	template := d.mrTemplate(rs.forProject(t.ProjectID), &t)
 	d.status(t.ID, "dev.ev.review")
 	return func(cur *DevTask) {
 		t.copyWorkspace(cur)
+		cur.markCommentsRead(issue)
+		cur.adoptEarlierMR()
+		cur.HowToTest = strings.TrimSpace(res.HowToTest)
 		cur.Status, cur.Questions = DevReview, nil
 		cur.Result, cur.Tests = res.Summary, res.Tests
 		cur.CommitMessage = res.CommitMessage
 		if cur.MRIID == 0 {
-			cur.MRTitle, cur.MRDescription = res.MRTitle, res.MRDescription
+			cur.MRTitle, cur.MRDescription = res.MRTitle, escapeQuickActions(res.MRDescription)
 		}
-		cur.fillPublishDefaults(cfg)
+		cur.fillPublishDefaults(cfg, template)
 		cur.CostUSD += cost
 	}
 }
@@ -728,13 +749,16 @@ func (d *DevService) unfinished(rs *ReviewService, t DevTask, cause error) func(
 	if t.WorktreeDir == "" || t.BaseSHA == "" || !rs.repo.hasDevChanges(context.Background(), t.WorktreeDir, t.BaseSHA) {
 		return failed(cause)
 	}
+	t.adoptEarlierMR()
+	template := d.mrTemplate(rs, &t)
 	return func(cur *DevTask) {
+		cur.adoptEarlierMR()
 		cur.Status, cur.Error = DevReview, d.msg("dev.err.partial", cause)
-		cur.fillPublishDefaults(rs.config)
+		cur.fillPublishDefaults(rs.config, template)
 	}
 }
 
-func (t *DevTask) fillPublishDefaults(cfg *ReviewConfig) {
+func (t *DevTask) fillPublishDefaults(cfg *ReviewConfig, template string) {
 	title := t.IssueKey + ": " + t.Summary
 	if t.Branch == "" {
 		t.Branch = cfg.DevBranchPrefix + t.IssueKey
@@ -748,6 +772,9 @@ func (t *DevTask) fillPublishDefaults(cfg *ReviewConfig) {
 	if t.URL != "" && !strings.Contains(t.MRDescription, t.URL) {
 		t.MRDescription = strings.TrimSpace(t.MRDescription + "\n\nJira: " + t.URL)
 	}
+	if !strings.Contains(t.MRDescription, template) {
+		t.MRDescription = strings.TrimSpace(t.MRDescription + "\n\n" + template)
+	}
 }
 
 // ---------- publishing ----------
@@ -758,6 +785,7 @@ type DevPublish struct {
 	MRTitle       string `json:"mr_title"`
 	MRDescription string `json:"mr_description"`
 	Draft         bool   `json:"draft"`
+	HowToTest     string `json:"how_to_test"` // Jira comment; empty: none
 }
 
 // Publish commits and pushes the changes and opens a merge request. It is only called from the
@@ -765,6 +793,7 @@ type DevPublish struct {
 func (d *DevService) Publish(id int64, in DevPublish) error {
 	return d.start(id, []string{DevReview}, DevPublishing, func(t *DevTask) error {
 		t.CommitMessage = strings.TrimSpace(in.CommitMessage)
+		t.HowToTest = strings.TrimSpace(in.HowToTest)
 		if t.MRIID == 0 { // corrections go to the branch of the existing merge request
 			t.Branch = strings.TrimSpace(in.Branch)
 			t.MRTitle, t.MRDescription = strings.TrimSpace(in.MRTitle), strings.TrimSpace(in.MRDescription)
@@ -781,6 +810,7 @@ func (d *DevService) Publish(id int64, in DevPublish) error {
 			return func(cur *DevTask) { cur.Status, cur.Error = DevReview, text }
 		}
 		d.status(t.ID, "dev.ev.done", mr.WebURL)
+		d.postHowToTest(t.ID)
 		return func(cur *DevTask) {
 			cur.Status, cur.MRIID, cur.MRURL = DevMR, mr.IID, mr.WebURL
 			cur.CIStatus, cur.CIURL, cur.CISince = ciWaiting, "", nowRFC3339()
@@ -827,12 +857,29 @@ func (d *DevService) publish(ctx context.Context, t *DevTask, draft bool) (*Merg
 	if draft && !strings.HasPrefix(strings.ToLower(title), "draft:") {
 		title = "Draft: " + title
 	}
+	description := strings.ReplaceAll(t.MRDescription, "\r\n", "\n")
+	if draft {
+		description = readyAction.ReplaceAllString(description, "") // the choice in the form wins
+	}
+	assignee := me.ID
+	if assignAction.MatchString(description) {
+		assignee = 0
+	}
+	removeMe := removeMeFromReviewer.MatchString(description)
+	description = expandMRVariables(description, t, rs.repo.commitMessages(ctx, t))
 	mr, err := rs.gitlabService.EnsureMergeRequest(NewMergeRequest{
-		Title: title, Description: t.MRDescription, SourceBranch: t.Branch, TargetBranch: t.TargetBranch, AssigneeID: me.ID,
+		Title: title, Description: description, SourceBranch: t.Branch, TargetBranch: t.TargetBranch, AssigneeID: assignee,
 	})
 	if err != nil {
 		return nil, err
 	}
+	if removeMe && t.MRIID == 0 {
+		if err := rs.gitlabService.removeReviewer(mr, me.ID); err != nil {
+			logrus.Warnf("[Dev] %s: cannot update the reviewers of !%d: %v", t.IssueKey, mr.IID, err)
+		}
+	}
+	rs.gitlabService.expireProjects() // the number of open MRs has changed
+	d.hub.BroadcastMRChanged(t.ProjectID, mr.IID)
 	return mr, nil
 }
 
@@ -870,18 +917,26 @@ func (d *DevService) Dismiss(id int64) error {
 	return err
 }
 
-// Reopen starts a finished or skipped task from the beginning, keeping the answers.
+// Reopen starts a finished, skipped or returned task from the beginning, keeping the answers.
+// The next analysis finds its branch and the comments added since.
 func (d *DevService) Reopen(id int64) error {
-	_, err := d.idle(id, []string{DevDone, DevDismissed}, func(t *DevTask) error {
-		*t = DevTask{
-			ID: t.ID, IssueKey: t.IssueKey, Status: DevNew, URL: t.URL, Summary: t.Summary, Type: t.Type,
-			JiraStatus: t.JiraStatus, Active: t.Active, InSprint: t.InSprint, ProjectID: t.ProjectID, ProjectPath: t.ProjectPath,
-			TargetBranch: t.TargetBranch, Answers: t.Answers, Prompt: t.Prompt, CostUSD: t.CostUSD, CreatedAt: t.CreatedAt,
+	return d.reopen(id, []string{DevDone, DevDismissed, DevMR}, "dev.ev.reopened")
+}
+
+func (d *DevService) reopen(id int64, from []string, event string) error {
+	_, err := d.idle(id, from, func(t *DevTask) error {
+		if t.WorktreeDir != "" {
+			repo := d.rt.Review().forProject(t.ProjectID).repo
+			if repo.devChangesKept(context.Background(), t) {
+				return i18n.Errorf("dev.err.unsent", t.WorktreeDir)
+			}
+			repo.RemoveDevWorktree(t.IssueKey)
 		}
+		*t = t.restart()
 		return nil
 	})
 	if err == nil {
-		d.status(id, "dev.ev.reopened")
+		d.status(id, event)
 	}
 	return err
 }

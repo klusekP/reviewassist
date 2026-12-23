@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"codereviewAI/services/i18n"
 
 	"github.com/gin-gonic/gin"
+	"github.com/xanzy/go-gitlab"
 )
 
 // fakeAgent answers like `claude -p --output-format stream-json`; the answer depends on the schema.
@@ -37,6 +39,7 @@ case "$*" in
   *) answer '{"project_id":7,"certain":true,"candidates":[7],"reason":"shop"}';;
   esac;;
 *'"repository_ok"'*)
+  printf '%s\n=====\n' "$prompt" >> "$FAKE_LOG.analysis"
   case "$prompt" in
   *'A: blue'*) answer '{"repository_ok":true,"understanding":"u","plan":"- edit a.txt","questions":[]}';;
   *) answer '{"repository_ok":true,"understanding":"u","plan":"p","questions":[{"question":"Which color?","why":"not given"}]}';;
@@ -47,7 +50,7 @@ case "$*" in
   printf '%s\n=====\n' "$prompt" >> "$FAKE_LOG.prompts"
   if [ "$FAKE_MODE" = hang ]; then echo partial > partial.txt; say; exec sleep 60; fi
   echo changed >> a.txt; echo new > "new file.txt"
-  answer '{"completed":true,"questions":[],"summary":"done","tests":"none","commit_message":"SHOP-1: blue button","mr_title":"SHOP-1: blue button","mr_description":"desc"}';;
+  answer '{"completed":true,"questions":[],"summary":"done","tests":"none","commit_message":"SHOP-1: blue button","mr_title":"SHOP-1: blue button","mr_description":"desc","how_to_test":"# click"}';;
 esac
 `
 
@@ -63,6 +66,10 @@ type devEnv struct {
 	staleHead             string // MR head reported by GitLab instead of the pushed commit
 	moves                 []string
 	mrs                   []map[string]any
+	mrUpdates             []string
+	comments, taskMRs     string   // Jira comments, merge requests of the project
+	saved                 []string // comments sent to Jira
+	rejectComments        bool
 }
 
 func newDevEnv(t *testing.T) *devEnv {
@@ -73,7 +80,7 @@ func newDevEnv(t *testing.T) *devEnv {
 	gitT(t, e.remote, "commit", "-qm", "base")
 
 	e.issues = `{"key":"SHOP-1","fields":{"summary":"Blue button","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"issuetype":{"name":"Task"}}}`
-	project := fmt.Sprintf(`{"id":7,"name":"shop","path_with_namespace":"g/shop","default_branch":"master","http_url_to_repo":"file://%s"}`, e.remote)
+	project := fmt.Sprintf(`{"id":7,"name":"shop","path_with_namespace":"g/shop","default_branch":"master","http_url_to_repo":"file://%s","merge_requests_template":"/assign me  \r\n/assign_reviewer @jan @ola\r\n/remove_reviewer me\r\n/ready\r\n\r\n%%{all_commits}"}`, e.remote)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/rest/api/2/search", func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
@@ -85,7 +92,23 @@ func newDevEnv(t *testing.T) *devEnv {
 		fmt.Fprintf(w, `{"issues":[%s]}`, e.issues)
 	})
 	mux.HandleFunc("/rest/api/2/issue/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `{"key":"`+filepath.Base(r.URL.Path)+`","fields":{"summary":"Blue button","description":"Make it nice","status":{"name":"`+e.jira()+`"}}}`)
+		fmt.Fprint(w, `{"key":"`+filepath.Base(r.URL.Path)+`","fields":{"summary":"Blue button","description":"Make it nice","status":{"name":"`+e.jira()+`"},"comment":{"comments":[`+e.jiraComments()+`]}}}`)
+	})
+	saveComment := func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.rejectComments {
+			http.Error(w, "no permission", http.StatusForbidden)
+			return
+		}
+		e.saved = append(e.saved, r.Method+" "+filepath.Base(r.URL.Path)+" "+string(body))
+		fmt.Fprint(w, `{"id":"900"}`)
+	}
+	mux.HandleFunc("/rest/api/2/issue/SHOP-1/comment", saveComment)
+	mux.HandleFunc("/rest/api/2/issue/SHOP-1/comment/", saveComment)
+	mux.HandleFunc("/api/v4/projects/7/repository/commits/", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":"x","committed_date":"2026-12-10T10:00:00Z"}`)
 	})
 	mux.HandleFunc("/api/v4/user", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"id":5,"username":"jan","name":"Jan","email":"jan@example.com"}`)
@@ -105,6 +128,12 @@ func newDevEnv(t *testing.T) *devEnv {
 		fmt.Fprintf(w, `[%s]`, e.discussions)
 	})
 	mux.HandleFunc("/api/v4/projects/7/merge_requests/3", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			body, _ := io.ReadAll(r.Body)
+			e.mu.Lock()
+			e.mrUpdates = append(e.mrUpdates, string(body))
+			e.mu.Unlock()
+		}
 		sha, _ := exec.Command("git", "-C", e.remote, "rev-parse", "feature/SHOP-1").Output()
 		head := strings.TrimSpace(string(sha))
 		e.mu.Lock()
@@ -140,7 +169,13 @@ func newDevEnv(t *testing.T) *devEnv {
 	mux.HandleFunc("/api/v4/projects/7", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, project) })
 	mux.HandleFunc("/api/v4/projects/7/merge_requests", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
-			fmt.Fprint(w, `[]`)
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if q := r.URL.Query(); q.Get("state") == "all" || strings.Contains(e.taskMRs, `"opened"`) {
+				fmt.Fprintf(w, `[%s]`, e.taskMRs)
+			} else {
+				fmt.Fprint(w, `[]`)
+			}
 			return
 		}
 		var mr map[string]any
@@ -149,7 +184,7 @@ func newDevEnv(t *testing.T) *devEnv {
 		e.mrs = append(e.mrs, mr)
 		e.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprint(w, `{"id":1,"iid":3,"web_url":"https://gitlab.example/mr/3"}`)
+		fmt.Fprint(w, `{"id":1,"iid":3,"web_url":"https://gitlab.example/mr/3","reviewers":[{"id":5},{"id":6}]}`)
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -771,6 +806,22 @@ func TestDevReviewsMergeRequestAfterPush(t *testing.T) {
 	if task.AIVerdict != "approve_with_comments" || task.AIScore != 8 {
 		t.Errorf("verdict = %q %d", task.AIVerdict, task.AIScore)
 	}
+	var got []string // what the panel needs to refresh its lists
+	for len(e.hub.broadcast) > 0 {
+		var msg WSMessage
+		if err := json.Unmarshal(<-e.hub.broadcast, &msg); err != nil {
+			t.Fatal(err)
+		}
+		if msg.ProjectID == 7 && msg.MrID == 3 && msg.Type != MessageTypeReviewPart {
+			got = append(got, msg.Type)
+		}
+		if p := msg.Progress; p != nil && (p.SHA != task.PushedSHA || p.Title == "") {
+			t.Errorf("progress = %+v", p)
+		}
+	}
+	if want := []string{MessageTypeMRChanged, MessageTypeStarted, MessageTypeReview}; !slices.Equal(got, want) {
+		t.Errorf("messages = %v, want %v", got, want)
+	}
 	recs, _ := e.store.ReviewHistory(7, 3)
 	if len(recs) != 1 || recs[0].SHA != task.PushedSHA {
 		t.Errorf("stored reviews = %d", len(recs))
@@ -790,5 +841,232 @@ func TestDevReviewsMergeRequestAfterPush(t *testing.T) {
 	e.startPendingReviews()
 	if task = waitAI(aiFailed); task.Status != DevMR {
 		t.Errorf("status = %s", task.Status)
+	}
+}
+
+// The default template of the project is a part of the description the user approves.
+func TestDevMRTemplate(t *testing.T) {
+	e := newDevEnv(t)
+	t.Setenv("DEV_AUTO_ANALYZE", "false")
+	e.rt.Reload()
+	if err := e.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	e.update(1, func(t *DevTask) error { t.Status = DevReady; return nil })
+	if err := e.Approve(1, &DevInput{ProjectID: 7}); err != nil {
+		t.Fatal(err)
+	}
+	task := e.wait(1, DevReview)
+	actions := "/assign me\n/assign_reviewer @jan @ola\n/remove_reviewer me\n/ready\n\n"
+	if !strings.HasPrefix(task.MRDescription, "desc\n\nJira: ") || !strings.HasSuffix(task.MRDescription, "\n\n"+actions+"%{all_commits}") {
+		t.Fatalf("description = %q", task.MRDescription)
+	}
+	in := DevPublish{Branch: task.Branch, CommitMessage: "SHOP-1: blue\n\nwhy", MRTitle: "SHOP-1", MRDescription: task.MRDescription}
+	if err := e.Publish(1, in); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(1, DevMR)
+	mr := e.mrs[0]
+	if got := mr["description"].(string); !strings.HasSuffix(got, actions+"* SHOP-1: blue\n\nwhy") {
+		t.Errorf("sent description = %q", got)
+	}
+	if _, set := mr["assignee_id"]; set {
+		t.Error("assignee of the template overridden")
+	}
+	if len(e.mrUpdates) != 1 || e.mrUpdates[0] != `{"reviewer_ids":[6]}` {
+		t.Errorf("updates = %v", e.mrUpdates)
+	}
+}
+
+func TestMRDescriptionHelpers(t *testing.T) {
+	if got := escapeQuickActions("a\n/merge\n /approve now\n/api/v2 x\nb /close"); got != "a\n\\/merge\n \\/approve now\n/api/v2 x\nb /close" {
+		t.Errorf("escaped = %q", got)
+	}
+	if got := readyAction.ReplaceAllString("x\n/ready\n/assign me", ""); got != "x\n/assign me" {
+		t.Errorf("draft = %q", got)
+	}
+	task := &DevTask{Branch: "f", TargetBranch: "develop", MRTitle: "T"}
+	got := expandMRVariables("%{all_commits}|%{first_commit}|%{first_multiline_commit_description}|%{source_branch}>%{target_branch}|%{other}", task, []string{"a", "b\n\nbody"})
+	if got != "* a\n\n* b\n\nbody|a|body|f>develop|%{other}" {
+		t.Errorf("expanded = %q", got)
+	}
+}
+
+func (e *devEnv) jiraComments() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.comments
+}
+
+func jiraComment(id, date, body string) string {
+	return fmt.Sprintf(`{"id":%q,"author":{"displayName":"Ola"},"created":%q,"updated":%[2]q,"body":%q}`, id, date, body)
+}
+
+func manualEnv(t *testing.T) *devEnv {
+	e := newDevEnv(t)
+	t.Setenv("DEV_AUTO_ANALYZE", "false")
+	t.Setenv("DEV_AUTO_REVIEW", "false")
+	e.rt.Reload()
+	return e
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A task that came back from tests continues on its branch and in its open merge request.
+func TestDevContinuesEarlierBranch(t *testing.T) {
+	e := manualEnv(t)
+	gitT(t, e.remote, "checkout", "-qb", "feature/SHOP-1")
+	os.WriteFile(filepath.Join(e.remote, "a.txt"), []byte("v1\nearlier\n"), 0o644)
+	gitT(t, e.remote, "commit", "-qam", "SHOP-1 first")
+	gitT(t, e.remote, "checkout", "-q", "develop")
+	e.taskMRs = `{"id":1,"iid":3,"project_id":7,"state":"opened","title":"SHOP-1","source_branch":"feature/SHOP-1","target_branch":"develop","web_url":"https://gitlab.example/mr/3"}`
+	e.comments = jiraComment("1", "2026-12-01T10:00:00.000+0100", "old remark") + "," + jiraComment("2", "2026-12-11T10:00:00.000+0100", "still red on mobile")
+	must(t, e.Sync())
+	in := &DevInput{ProjectID: 7, Answers: map[string]string{}}
+	e.update(1, func(t *DevTask) error { t.Answers = []DevAnswer{{Question: "c", Answer: "blue"}}; return nil })
+	must(t, e.Analyze(1, in))
+	task := e.wait(1, DevReady)
+	if !task.continues() || task.Earlier.MRIID != 3 || task.MRIID != 0 || task.Branch != "feature/SHOP-1" {
+		t.Fatalf("earlier = %+v, branch %s", task.Earlier, task.Branch)
+	}
+	prompt, _ := os.ReadFile(e.log + ".analysis")
+	if p := string(prompt); !strings.Contains(p, "(AFTER THE EARLIER WORK): still red") || !strings.Contains(p, "]: old remark") || !strings.Contains(p, "merge request is !3 (opened)") {
+		t.Errorf("prompt: %s", p)
+	}
+
+	// a comment added after the analysis is reported
+	e.mu.Lock()
+	e.comments += "," + jiraComment("3", "2026-12-12T10:00:00.000+0100", "and on tablet")
+	e.mu.Unlock()
+	comments, err := e.Comments(1)
+	must(t, err)
+	if len(comments) != 3 || comments[1].Unread || !comments[2].Unread || comments[0].AfterWork || !comments[1].AfterWork {
+		t.Errorf("comments = %+v", comments)
+	}
+
+	// another branch than the approved one needs a new plan
+	if err := e.Approve(1, &DevInput{ProjectID: 7, Fresh: true}); errKey(err) != "dev.err.reanalyze" {
+		t.Errorf("approve fresh: %v", err)
+	}
+	must(t, e.Approve(1, in))
+	task = e.wait(1, DevReview)
+	if task.MRIID != 3 || task.HowToTest != "# click" {
+		t.Fatalf("MR %d, how to test %q", task.MRIID, task.HowToTest)
+	}
+	must(t, e.Publish(1, DevPublish{CommitMessage: "SHOP-1 again", HowToTest: "# check mobile"}))
+	task = e.wait(1, DevMR)
+	if len(e.mrs) != 0 {
+		t.Errorf("second MR created: %v", e.mrs)
+	}
+	if got := gitT(t, e.remote, "log", "--format=%s", "develop..feature/SHOP-1"); got != "SHOP-1 again\nSHOP-1 first" {
+		t.Errorf("commits = %q", got)
+	}
+	if !slices.Equal(e.saved, []string{`POST comment {"body":"# check mobile"}`}) || task.HowToTestID != "900" {
+		t.Errorf("saved = %v", e.saved)
+	}
+
+	// corrections update the same comment; the next round adds a new one
+	must(t, e.Revise(1, "more"))
+	e.wait(1, DevReview)
+	must(t, e.Publish(1, DevPublish{CommitMessage: "SHOP-1 more", HowToTest: "# check tablet"}))
+	e.wait(1, DevMR)
+	if len(e.saved) != 2 || e.saved[1] != `PUT 900 {"body":"# check tablet"}` {
+		t.Errorf("saved = %v", e.saved)
+	}
+	must(t, e.Reopen(1))
+	task = e.wait(1, DevNew)
+	if task.HowToTestID != "" || !slices.Equal(task.OwnComments, []string{"900"}) || !task.Reopened {
+		t.Errorf("reopened: %+v", task)
+	}
+}
+
+func TestDevNewBranchAfterMerge(t *testing.T) {
+	e := manualEnv(t)
+	gitT(t, e.remote, "branch", "feature/SHOP-1")
+	sha := gitT(t, e.remote, "rev-parse", "develop")
+	e.taskMRs = `{"id":1,"iid":2,"project_id":7,"state":"merged","title":"SHOP-1","source_branch":"feature/SHOP-1","target_branch":"develop","sha":"` + sha + `"}`
+	must(t, e.Sync())
+	e.update(1, func(t *DevTask) error { t.Status, t.Plan, t.ProjectID, t.TargetBranch = DevReady, "p", 7, "develop"; return nil })
+	// the earlier work was not known when the plan was approved
+	must(t, e.Approve(1, &DevInput{ProjectID: 7}))
+	if task := e.wait(1, DevFailed); task.Error == "" || task.Earlier.MRState != "merged" {
+		t.Fatalf("%q %+v", task.Error, task.Earlier)
+	}
+	must(t, e.Approve(1, &DevInput{ProjectID: 7}))
+	if task := e.wait(1, DevReview); task.Branch != "feature/SHOP-1-2" || task.MRIID != 0 {
+		t.Errorf("branch = %s, MR %d", task.Branch, task.MRIID)
+	}
+	e.rejectComments = true
+	must(t, e.Publish(1, DevPublish{Branch: "feature/SHOP-1-2", CommitMessage: "c", MRTitle: "t", HowToTest: "# x"}))
+	task := e.wait(1, DevMR) // the merge request stays although Jira refused the comment
+	if !strings.Contains(task.HowToTestError, "403") || len(e.mrs) != 1 {
+		t.Errorf("error = %q", task.HowToTestError)
+	}
+	e.rejectComments = false
+	must(t, e.SendHowToTest(1, "# y"))
+	if task, _ = e.store.DevTask(1); task.HowToTestError != "" || len(e.saved) != 1 {
+		t.Errorf("resent: %q %v", task.HowToTestError, e.saved)
+	}
+	if err := e.SendHowToTest(1, "# y"); errKey(err) != "dev.err.status" {
+		t.Errorf("sent twice: %v", err)
+	}
+}
+
+func TestDevTaskComesBack(t *testing.T) {
+	e := manualEnv(t)
+	must(t, e.Sync())
+	e.update(1, func(t *DevTask) error { t.Status = DevDone; return nil })
+	must(t, e.Sync())
+	e.wait(1, DevDone) // still the same round
+	e.update(1, func(t *DevTask) error { t.JiraStatus = "Codereview"; return nil })
+	e.mu.Lock()
+	e.jiraStatus = "Codereview" // only the search index is behind
+	e.mu.Unlock()
+	must(t, e.Sync())
+	e.wait(1, DevDone)
+	e.update(1, func(t *DevTask) error { t.JiraStatus = "IN TESTING"; return nil })
+	e.mu.Lock()
+	e.jiraStatus = "In Progress"
+	e.mu.Unlock()
+	must(t, e.Sync())
+	if task := e.wait(1, DevNew); !task.Reopened {
+		t.Error("not marked as reopened")
+	}
+}
+
+func TestPickEarlier(t *testing.T) {
+	mr := func(iid int, state, branch, sha string) *gitlab.MergeRequest {
+		return &gitlab.MergeRequest{IID: iid, State: state, SourceBranch: branch, SHA: sha}
+	}
+	for name, c := range map[string]struct {
+		branches map[string]string
+		mrs      []*gitlab.MergeRequest
+		branch   string
+		cont     bool
+	}{
+		"nothing":            {nil, nil, "", false},
+		"branch only":        {map[string]string{"a/K-1": "1", "f/K-1": "2"}, nil, "f/K-1", true},
+		"open wins":          {map[string]string{"x": "1", "y": "2"}, []*gitlab.MergeRequest{mr(9, "merged", "x", "1"), mr(4, "opened", "y", "2")}, "y", true},
+		"merged, deleted":    {nil, []*gitlab.MergeRequest{mr(9, "merged", "x", "1")}, "x", false},
+		"merged, new commit": {map[string]string{"x": "2"}, []*gitlab.MergeRequest{mr(9, "merged", "x", "1")}, "x", true},
+		"closed":             {map[string]string{"x": "1"}, []*gitlab.MergeRequest{mr(9, "closed", "x", "1")}, "x", true},
+		"closed, deleted":    {nil, []*gitlab.MergeRequest{mr(9, "closed", "x", "1")}, "", false},
+	} {
+		if e := pickEarlier(c.branches, c.mrs, "f/K-1"); e.Branch != c.branch || e.Continue != c.cont {
+			t.Errorf("%s: %+v", name, e)
+		}
+	}
+}
+
+func TestJiraContextKeepsNewestComments(t *testing.T) {
+	j := &JiraService{maxChars: 3000}
+	got := j.Context(&JiraIssue{Key: "K-1", Description: strings.Repeat("x", 9000), Comments: []JiraComment{{Author: "Ola", Body: "newest"}}})
+	if len(got) > 3000 || !strings.Contains(got, "newest") || !strings.Contains(got, "[description truncated]") {
+		t.Errorf("%d characters: …%s", len(got), got[len(got)-100:])
 	}
 }
